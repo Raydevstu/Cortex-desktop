@@ -1,0 +1,8 @@
+{
+  "name": "CortexOS Mission Control",
+  "description": "Tier-1 AI Desktop Operating Layer that continuously monitors system telemetry, diagnoses bottlenecks, organizes files, automates workflows, and executes optimizations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
