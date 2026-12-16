@@ -234,6 +234,7 @@ export interface TimelineSnapshot {
   affectedApps: string[];
   markers: TimelineMarkerCategory[];
   incidentCode?: string;
+  source: 'simulated' | 'live';
   correlatedEvents: CorrelatedTimelineEvent[];
 }
 
@@ -312,6 +313,7 @@ export interface DigitalTwinStatusSummary {
   incidentCount: number;
   activeIncidentCount: number;
   dataFreshness: string;
+  dataSource: 'simulated' | 'live';
   latestTimeLabel: string;
 }
 

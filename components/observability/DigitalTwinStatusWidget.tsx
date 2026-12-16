@@ -32,7 +32,7 @@ export function DigitalTwinStatusWidget({ status }: DigitalTwinStatusWidgetProps
     {
       label: 'Data Freshness',
       value: status.dataFreshness,
-      tone: status.dataFreshness.startsWith('Live') ? 'text-[#00E676]' : 'text-slate-300',
+      tone: status.dataFreshness.startsWith('Simulated') ? 'text-[#00E676]' : 'text-slate-300',
     },
   ];
 

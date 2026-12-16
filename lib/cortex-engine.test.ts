@@ -237,7 +237,8 @@ test('observability selectors compute explainable health, what changed, root cau
   const twinStatus = computeDigitalTwinStatus(state, true);
   assert.equal(twinStatus.snapshotCount, 8);
   assert.equal(twinStatus.activeIncidentCount, 2);
-  assert.match(twinStatus.dataFreshness, /Live/);
+  assert.equal(twinStatus.retentionPeriod, 'Session ring · max 14 frames · browser storage');
+  assert.match(twinStatus.dataFreshness, /Simulated/);
 
   for (const inc of state.incidents) {
     assert.ok(inc.startTime.length > 0);

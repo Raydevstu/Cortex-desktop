@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  AlertTriangle,
   Bell,
   Bot,
   Cpu,
@@ -21,16 +22,26 @@ import {
 } from 'lucide-react';
 import type {
   CopilotActionSuggestion,
+  CortexState,
   InvestigationOneClickAction,
   NavSection,
 } from '@/lib/cortex-types';
 import type { InvestigationOptions } from '@/lib/investigation-engine';
+import { computeHealthBreakdown } from '@/lib/cortex-engine';
 import {
-  computeHealthBreakdown,
-} from '@/lib/cortex-engine';
+  LEGACY_STORAGE_KEY_V4,
+  STORAGE_KEY_V5,
+  parsePersistedState,
+  serializePersistedEnvelope,
+} from '@/lib/persistence';
+import {
+  validateAction,
+  validateInvestigationAction,
+} from '@/lib/action-allowlist';
 import { useCortexStore } from '@/stores/cortexStore';
 import { useInvestigationStore } from '@/stores/InvestigationStore';
 import { FloatingHudOverlay } from '@/components/FloatingHudOverlay';
+import { SimulationBadge } from '@/components/SimulationBadge';
 import { CommandCenterView } from '@/components/views/CommandCenterView';
 import { InvestigationView } from '@/components/views/InvestigationView';
 import { PerformanceView } from '@/components/views/PerformanceView';
@@ -40,8 +51,6 @@ import { DesktopAiView } from '@/components/views/DesktopAiView';
 import { StartupRulesView } from '@/components/views/StartupRulesView';
 import { CopilotView } from '@/components/views/CopilotView';
 import { AlertsReportsView } from '@/components/views/AlertsReportsView';
-
-const STORAGE_KEY = 'cortexos_mission_control_state_v4';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -75,12 +84,14 @@ export function CortexMissionControl() {
   const handleCleanStorage = useCortexStore((s) => s.cleanStorage);
   const handleOrganizeDesktop = useCortexStore((s) => s.organizeDesktop);
   const handleToggleStartup = useCortexStore((s) => s.toggleStartup);
+  const handleDisableStartup = useCortexStore((s) => s.disableStartup);
   const handleToggleRule = useCortexStore((s) => s.toggleRule);
   const handleTriggerRule = useCortexStore((s) => s.triggerRule);
   const handleAddRule = useCortexStore((s) => s.addRule);
   const handleDismissAlert = useCortexStore((s) => s.dismissAlert);
   const handleApplyDecision = useCortexStore((s) => s.applyDecision);
   const handleResolveIncident = useCortexStore((s) => s.resolveIncident);
+  const recordRejectedAction = useCortexStore((s) => s.recordRejectedAction);
   const setDvrFrame = useCortexStore((s) => s.setDvrFrame);
   const resetBaseline = useCortexStore((s) => s.resetBaseline);
 
@@ -91,15 +102,67 @@ export function CortexMissionControl() {
   const [activeSection, setActiveSection] = useState<NavSection>('command-center');
   const [hudOpen, setHudOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [actionToast, setActionToast] = useState<string | null>(null);
 
-  // Hydrate persisted state once on mount via microtask to avoid React 19 set-state-in-effect warning
+  const latestStateRef = useRef(state);
+  const dirtyRef = useRef(false);
+  const skipNextPersistRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const quotaWarnedRef = useRef(false);
+
+  const writeEnvelopeNow = useCallback((targetState: CortexState) => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY_V5,
+        serializePersistedEnvelope(targetState),
+      );
+      dirtyRef.current = false;
+    } catch (err) {
+      if (!quotaWarnedRef.current) {
+        quotaWarnedRef.current = true;
+        console.warn('[CortexOS persistence] Failed to write state to localStorage:', err);
+      }
+    }
+  }, []);
+
+  const showRejectionToast = useCallback(
+    (reason: string) => {
+      recordRejectedAction(reason);
+      setActionToast(`Rejected unrecognized action: ${reason}`);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        toastTimerRef.current = null;
+        setActionToast(null);
+      }, 4500);
+    },
+    [recordRejectedAction],
+  );
+
+  // Hydrate persisted state once on mount (v5 primary, one-time v4 migration)
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       try {
-        const raw = window.localStorage.getItem(STORAGE_KEY);
-        hydrateFromStorage(raw);
+        const rawV5 = window.localStorage.getItem(STORAGE_KEY_V5);
+        if (rawV5 !== null) {
+          hydrateFromStorage(rawV5);
+          return;
+        }
+
+        const rawV4 = window.localStorage.getItem(LEGACY_STORAGE_KEY_V4);
+        hydrateFromStorage(rawV4);
+        if (rawV4 !== null) {
+          window.localStorage.removeItem(LEGACY_STORAGE_KEY_V4);
+          const migrated = parsePersistedState(rawV4);
+          if (migrated) {
+            skipNextPersistRef.current = true;
+            writeEnvelopeNow(migrated.state);
+          }
+        }
       } catch {
         hydrateFromStorage(null);
       }
@@ -107,17 +170,58 @@ export function CortexMissionControl() {
     return () => {
       active = false;
     };
-  }, [hydrateFromStorage]);
+  }, [hydrateFromStorage, writeEnvelopeNow]);
 
-  // Persist changes to localStorage
+  // Trailing-debounced persistence (at most one write per 5s)
   useEffect(() => {
+    latestStateRef.current = state;
     if (!hydrated) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore quota errors
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
     }
-  }, [state, hydrated]);
+
+    dirtyRef.current = true;
+    if (debounceTimerRef.current === null) {
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        if (dirtyRef.current) {
+          writeEnvelopeNow(latestStateRef.current);
+        }
+      }, 5000);
+    }
+  }, [state, hydrated, writeEnvelopeNow]);
+
+  // Flush pending writes on pagehide / visibilitychange(hidden)
+  useEffect(() => {
+    const flushIfDirty = () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (dirtyRef.current) {
+        writeEnvelopeNow(latestStateRef.current);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushIfDirty();
+      }
+    };
+
+    window.addEventListener('pagehide', flushIfDirty);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushIfDirty);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      flushIfDirty();
+    };
+  }, [writeEnvelopeNow]);
 
   // Live telemetry tick
   useEffect(() => {
@@ -138,16 +242,44 @@ export function CortexMissionControl() {
   };
 
   const handleExecuteSuggestion = (suggestion: CopilotActionSuggestion) => {
-    if (suggestion.actionType === 'optimize_process' && suggestion.targetId) {
-      handleOptimizeProcess(suggestion.targetId);
-    } else if (suggestion.actionType === 'clean_storage') {
-      handleCleanStorage();
-    } else if (suggestion.actionType === 'organize_desktop') {
-      handleOrganizeDesktop();
-    } else if (suggestion.actionType === 'disable_startup' && suggestion.targetId) {
-      handleToggleStartup(suggestion.targetId);
-    } else {
-      handleOptimizeAll();
+    const latestCortex = useCortexStore.getState().cortex;
+    const validation = validateAction(
+      suggestion.actionType,
+      suggestion.targetId,
+      latestCortex,
+    );
+    if (!validation.ok) {
+      showRejectionToast(validation.reason);
+      return;
+    }
+
+    switch (suggestion.actionType) {
+      case 'optimize_process':
+        if (suggestion.targetId) {
+          handleOptimizeProcess(suggestion.targetId);
+        }
+        return;
+      case 'clean_storage':
+        handleCleanStorage(
+          suggestion.targetId ? [suggestion.targetId] : undefined,
+        );
+        return;
+      case 'organize_desktop':
+        handleOrganizeDesktop();
+        return;
+      case 'disable_startup':
+        if (suggestion.targetId) {
+          handleDisableStartup(suggestion.targetId);
+        }
+        return;
+      case 'optimize_all':
+        handleOptimizeAll();
+        return;
+      default: {
+        const _exhaustive: never = suggestion.actionType;
+        showRejectionToast(`Unrecognized action: ${String(_exhaustive)}`);
+        return;
+      }
     }
   };
 
@@ -159,19 +291,43 @@ export function CortexMissionControl() {
   };
 
   const handleExecuteInvestigationAction = (action: InvestigationOneClickAction) => {
-    if (action.actionType === 'optimize_process' && action.targetId) {
-      handleOptimizeProcess(action.targetId);
-      if (action.incidentId) {
-        handleResolveIncident(action.incidentId);
+    const latestCortex = useCortexStore.getState().cortex;
+    const validation = validateInvestigationAction(action, latestCortex);
+    if (!validation.ok) {
+      showRejectionToast(validation.reason);
+      return;
+    }
+
+    switch (action.actionType) {
+      case 'optimize_process':
+        if (action.targetId) {
+          handleOptimizeProcess(action.targetId);
+        }
+        if (action.incidentId) {
+          handleResolveIncident(action.incidentId);
+        }
+        break;
+      case 'clean_storage':
+        handleCleanStorage(action.targetId ? [action.targetId] : undefined);
+        break;
+      case 'disable_startup':
+        if (action.targetId) {
+          handleDisableStartup(action.targetId);
+        }
+        break;
+      case 'resolve_incident':
+        if (action.incidentId) {
+          handleResolveIncident(action.incidentId);
+        }
+        break;
+      case 'optimize_all':
+        handleOptimizeAll();
+        break;
+      default: {
+        const _exhaustive: never = action.actionType;
+        showRejectionToast(`Unrecognized action: ${String(_exhaustive)}`);
+        return;
       }
-    } else if (action.actionType === 'clean_storage') {
-      handleCleanStorage();
-    } else if (action.actionType === 'disable_startup' && action.targetId) {
-      handleToggleStartup(action.targetId);
-    } else if (action.actionType === 'resolve_incident' && action.incidentId) {
-      handleResolveIncident(action.incidentId);
-    } else {
-      handleOptimizeAll();
     }
     markActionExecuted(action.id);
     const updatedCortex = useCortexStore.getState().cortex;
@@ -195,10 +351,17 @@ export function CortexMissionControl() {
   };
 
   const handleResetDemo = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    dirtyRef.current = false;
+    skipNextPersistRef.current = true;
     resetBaseline();
     useInvestigationStore.getState().clearInvestigation();
     try {
-      window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.removeItem(STORAGE_KEY_V5);
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY_V4);
     } catch {
       // Ignore storage error
     }
@@ -344,6 +507,7 @@ export function CortexMissionControl() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <SimulationBadge />
             <button
               type="button"
               onClick={() => setHudOpen((o) => !o)}
@@ -474,6 +638,22 @@ export function CortexMissionControl() {
           />
         )}
       </AnimatePresence>
+
+      {/* Fail-closed Action Rejection Toast */}
+      {actionToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="action-rejection-toast"
+          className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl bg-[#121A2F]/95 border border-[#FF5252]/40 px-4 py-3 shadow-xl flex items-start gap-2.5 text-xs text-red-100"
+        >
+          <AlertTriangle
+            className="w-4 h-4 text-[#FF5252] shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <span>{actionToast}</span>
+        </div>
+      )}
     </div>
   );
 }

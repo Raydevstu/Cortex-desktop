@@ -21,6 +21,7 @@ import {
   computeRamForecast,
   computeRamPct,
 } from '@/lib/cortex-engine';
+import { claimExecutedActionId } from '@/lib/action-allowlist';
 
 interface CopilotViewProps {
   state: CortexState;
@@ -108,16 +109,20 @@ export function CopilotView({
 
       const data = (await res.json()) as {
         analysis?: CopilotAnalysisResponse;
-        error?: string;
+        error?: string | { code?: string; message?: string };
       };
 
       if (!res.ok || !data.analysis) {
+        const errorMessage =
+          typeof data.error === 'string'
+            ? data.error
+            : data.error?.message || 'Unable to reach Cortex Copilot API.';
         setTurns((prev) => [
           ...prev,
           {
             id: turnId,
             question: trimmed,
-            error: data.error || 'Unable to reach Cortex Copilot API.',
+            error: errorMessage,
             executedIds: [],
           },
         ]);
@@ -151,11 +156,16 @@ export function CopilotView({
   };
 
   const handleActionClick = (turnId: string, suggestion: CopilotActionSuggestion) => {
+    const targetTurn = turns.find((t) => t.id === turnId);
+    if (!targetTurn) return;
+    const claim = claimExecutedActionId(targetTurn.executedIds, suggestion.id);
+    if (!claim.allowed) return;
+
     onExecuteSuggestion(suggestion);
     setTurns((prev) =>
       prev.map((t) =>
         t.id === turnId
-          ? { ...t, executedIds: [...t.executedIds, suggestion.id] }
+          ? { ...t, executedIds: claim.nextExecutedIds }
           : t,
       ),
     );
@@ -174,8 +184,8 @@ export function CopilotView({
                 Cortex AI Copilot
               </h2>
               <p className="text-xs text-slate-400">
-                Ask root-cause questions or issue natural-language desktop commands backed by
-                live telemetry
+                Ask root-cause questions or issue natural-language desktop commands grounded in a
+                simulated telemetry snapshot
               </p>
             </div>
           </div>
@@ -239,7 +249,7 @@ export function CopilotView({
       {turns.length === 0 && !loading && (
         <section className="rounded-2xl bg-[#121A2F]/60 border border-white/[0.08] p-8 text-center space-y-2">
           <p className="text-sm font-medium text-white">
-            Ready to inspect your live desktop state
+            Ready to inspect the simulated desktop state
           </p>
           <p className="text-xs text-slate-400 max-w-lg mx-auto">
             Cortex Copilot reads your current CPU, memory leaks, startup overhead, and disk

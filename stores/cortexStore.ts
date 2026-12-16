@@ -10,15 +10,17 @@ import {
   applyGoalMode,
   cleanSelectedStorage,
   createInitialCortexState,
+  disableStartupApp,
   filterSnapshotsByMarker,
   optimizeAllBottlenecks,
   optimizeProcessById,
   organizeDesktopWorkspace,
-  tickLiveTelemetry,
   toggleStartupApp,
   triggerAutomationRule,
   updateProcessChildNode,
 } from '@/lib/cortex-engine';
+import { activeTelemetrySource } from '@/lib/telemetry-source';
+import { parsePersistedState } from '@/lib/persistence';
 
 export type DvrMarkerFilter = TimelineMarkerCategory | 'all' | 'incident';
 export type DvrPlaybackSpeed = 1 | 2 | 4;
@@ -54,12 +56,14 @@ export interface CortexStoreState {
   cleanStorage: (candidateIds?: string[]) => void;
   organizeDesktop: () => void;
   toggleStartup: (appId: string) => void;
+  disableStartup: (appId: string) => void;
   toggleRule: (ruleId: string) => void;
   triggerRule: (ruleId: string) => void;
   addRule: (rule: Omit<AutomationRule, 'id' | 'triggerCount'>) => void;
   dismissAlert: (alertId: string) => void;
   applyDecision: (decision: SystemDecisionItem) => void;
   resolveIncident: (incidentId: string) => void;
+  recordRejectedAction: (reason: string) => void;
   resetBaseline: () => void;
 
   // DVR Actions
@@ -100,34 +104,18 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
 
   hydrateFromStorage: (rawJson) =>
     set((state) => {
-      if (!rawJson) {
+      const envelope = parsePersistedState(rawJson);
+      if (!envelope) {
         return { hydrated: true };
       }
-      try {
-        const parsed = JSON.parse(rawJson) as CortexState;
-        if (
-          parsed &&
-          parsed.activeGoal &&
-          parsed.metrics &&
-          Array.isArray(parsed.processes) &&
-          Array.isArray(parsed.timelineSnapshots) &&
-          Array.isArray(parsed.timelineSnapshots[0]?.markers) &&
-          Array.isArray(parsed.incidents) &&
-          Array.isArray(parsed.incidents[0]?.affectedProcesses)
-        ) {
-          return {
-            cortex: parsed,
-            hydrated: true,
-            dvrFrameIndex: clampFrame(
-              state.dvrFrameIndex,
-              parsed.timelineSnapshots.length,
-            ),
-          };
-        }
-      } catch {
-        // Retain initial seed state if storage is malformed
-      }
-      return { hydrated: true };
+      return {
+        cortex: envelope.state,
+        hydrated: true,
+        dvrFrameIndex: clampFrame(
+          state.dvrFrameIndex,
+          envelope.state.timelineSnapshots.length,
+        ),
+      };
     }),
 
   toggleStreaming: () => set((state) => ({ streaming: !state.streaming })),
@@ -137,7 +125,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       const nextSeed = state.tickSeed + 1;
       return {
         tickSeed: nextSeed,
-        cortex: tickLiveTelemetry(state.cortex, nextSeed),
+        cortex: activeTelemetrySource.tick(state.cortex, nextSeed),
       };
     }),
 
@@ -198,6 +186,11 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       cortex: toggleStartupApp(state.cortex, appId),
     })),
 
+  disableStartup: (appId) =>
+    set((state) => ({
+      cortex: disableStartupApp(state.cortex, appId),
+    })),
+
   toggleRule: (ruleId) =>
     set((state) => ({
       cortex: {
@@ -241,7 +234,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
   applyDecision: (decision) =>
     set((state) => {
       if (decision.actionType === 'disable_startup') {
-        return { cortex: toggleStartupApp(state.cortex, decision.targetId) };
+        return { cortex: disableStartupApp(state.cortex, decision.targetId) };
       }
       if (decision.actionType === 'clean_candidate') {
         return { cortex: cleanSelectedStorage(state.cortex, [decision.targetId]) };
@@ -286,6 +279,23 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
         },
       };
     }),
+
+  recordRejectedAction: (reason) =>
+    set((state) => ({
+      cortex: {
+        ...state.cortex,
+        activityLog: [
+          {
+            id: `act-reject-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString([], { hour12: false }),
+            actor: 'Cortex AI' as const,
+            summary: 'Rejected unrecognized action',
+            outcome: reason,
+          },
+          ...state.cortex.activityLog,
+        ].slice(0, 12),
+      },
+    })),
 
   resetBaseline: () =>
     set({

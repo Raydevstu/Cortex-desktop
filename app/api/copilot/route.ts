@@ -1,5 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
+import { createInitialCortexState } from '@/lib/cortex-engine';
+import {
+  createRateLimiter,
+  sanitizeSuggestions,
+  validateCopilotRequest,
+} from '@/lib/copilot-guard';
+
+const UPSTREAM_TIMEOUT_MS = 20_000;
 
 const copilotSchema = {
   type: 'object',
@@ -71,39 +80,69 @@ const copilotSchema = {
   ],
 };
 
+const rateLimiter = createRateLimiter({ capacity: 10, refillPerMinute: 10 });
+
+function getClientIp(req: NextRequest): string {
+  const forwarded = req.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.headers.get('x-real-ip')?.trim() || 'anonymous';
+}
+
+function errorResponse(
+  status: number,
+  code: string,
+  message: string,
+  headers?: HeadersInit,
+) {
+  return NextResponse.json(
+    { error: { code, message } },
+    { status, headers },
+  );
+}
+
 export async function POST(req: NextRequest) {
+  const requestId = randomUUID();
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return errorResponse(
+      503,
+      'NOT_CONFIGURED',
+      'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable Gemini Copilot diagnostics.',
+    );
+  }
+
+  const rateResult = rateLimiter.consume(getClientIp(req));
+  if (!rateResult.allowed) {
+    return errorResponse(
+      429,
+      'RATE_LIMITED',
+      'Too many Copilot requests. Please wait before trying again.',
+      { 'Retry-After': String(rateResult.retryAfterSeconds) },
+    );
+  }
+
+  let body: unknown;
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          error:
-            'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable live Gemini Copilot diagnostics.',
-        },
-        { status: 503 },
-      );
-    }
+    body = await req.json();
+  } catch {
+    return errorResponse(400, 'INVALID_REQUEST', 'Request body must be valid JSON.');
+  }
 
-    const body = (await req.json()) as {
-      question?: string;
-      snapshot?: unknown;
-    };
+  const validation = validateCopilotRequest(body);
+  if (!validation.ok) {
+    return errorResponse(validation.status, validation.code, validation.message);
+  }
 
-    const question = typeof body?.question === 'string' ? body.question.trim() : '';
-    if (!question) {
-      return NextResponse.json(
-        { error: 'Please enter a diagnostic question or command for Cortex Copilot.' },
-        { status: 400 },
-      );
-    }
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
-    const systemInstruction = `You are CortexOS Copilot, a Tier-1 AI Desktop Operating Layer ("Jarvis for Windows").
-Analyze the provided live Windows system telemetry snapshot and answer the operator's question or natural-language command with crisp, accurate engineering precision.
+  const systemInstruction = `You are CortexOS Copilot, a Tier-1 AI Desktop Operating Layer ("Jarvis for Windows").
+Analyze the provided simulated telemetry snapshot from a demo environment and answer the operator's question or natural-language command with crisp, accurate engineering precision.
 Only cite numbers, process IDs, startup app IDs, and storage values present in the snapshot.
 Valid actionType values for suggestedActions are strictly:
 - "optimize_all" (optimizes all high-impact processes and memory leaks)
@@ -113,35 +152,78 @@ Valid actionType values for suggestedActions are strictly:
 - "disable_startup" (with targetId from snapshot startup apps, e.g. "su-steam", "su-adobe", "su-teams", "su-discord")
 Provide 1 to 3 high-leverage suggestedActions directly relevant to the user's request.`;
 
-    const promptInput = `Operator Request: ${question}
+  const promptInput = `Operator Request: ${validation.question}
 
-Live System Telemetry Snapshot (JSON):
-${JSON.stringify(body.snapshot ?? {}, null, 2)}`;
+Simulated System Telemetry Snapshot (JSON):
+${JSON.stringify(validation.snapshot ?? {}, null, 2)}`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: promptInput,
-      system_instruction: systemInstruction,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: copilotSchema,
+  const controller = new AbortController();
+  const timeoutTimer = setTimeout(() => {
+    controller.abort();
+  }, UPSTREAM_TIMEOUT_MS);
+
+  try {
+    const interaction = await ai.interactions.create(
+      {
+        model: 'gemini-3.5-flash-lite',
+        input: promptInput,
+        system_instruction: systemInstruction,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: copilotSchema,
+        },
+        store: false,
       },
-      store: false,
-    });
+      {
+        signal: controller.signal,
+        timeout_ms: UPSTREAM_TIMEOUT_MS,
+      },
+    );
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
-      return NextResponse.json(
-        { error: 'Copilot returned an empty response. Please retry.' },
-        { status: 502 },
+      console.error('[copilot]', { requestId, reason: 'empty_output_text' });
+      return errorResponse(
+        502,
+        'UPSTREAM_ERROR',
+        'Copilot returned an invalid response. Please retry.',
       );
     }
 
-    const parsed = JSON.parse(rawText);
-    return NextResponse.json({ analysis: parsed });
+    const sanitized = sanitizeSuggestions(rawText, createInitialCortexState());
+    if (!sanitized) {
+      console.error('[copilot]', { requestId, reason: 'invalid_schema_response' });
+      return errorResponse(
+        502,
+        'UPSTREAM_ERROR',
+        'Copilot returned an invalid response format. Please retry.',
+      );
+    }
+
+    return NextResponse.json({ analysis: sanitized });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected Copilot service error.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const isTimeout =
+      controller.signal.aborted ||
+      (err instanceof Error &&
+        (err.name === 'AbortError' || err.name === 'ContinuationInterruptedError'));
+
+    console.error('[copilot]', { requestId, isTimeout, err });
+
+    if (isTimeout) {
+      return errorResponse(
+        504,
+        'UPSTREAM_TIMEOUT',
+        'Copilot diagnosis timed out. Please retry.',
+      );
+    }
+
+    return errorResponse(
+      502,
+      'UPSTREAM_ERROR',
+      'Unable to complete Copilot diagnosis right now.',
+    );
+  } finally {
+    clearTimeout(timeoutTimer);
   }
 }

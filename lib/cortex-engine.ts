@@ -710,6 +710,7 @@ export function createInitialCortexState(): CortexState {
         impactDuration: 'Baseline',
         affectedApps: ['Chrome (1.2 GB)', 'VS Code (1.9 GB)'],
         markers: ['app_launch'],
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-1',
@@ -753,6 +754,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['TiWorker.exe', 'SearchIndexer.exe', 'Chrome'],
         markers: ['cpu_spike', 'system_update'],
         incidentCode: 'INCIDENT #192',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-3',
@@ -805,6 +807,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['SearchIndexer.exe', 'TiWorker.exe'],
         markers: ['system_update', 'cpu_spike'],
         incidentCode: 'INCIDENT #192',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-6',
@@ -847,6 +850,7 @@ export function createInitialCortexState(): CortexState {
         impactDuration: '5 mins',
         affectedApps: ['ms-teams.exe (1.6 GB)', 'Discord.exe (0.8 GB)'],
         markers: ['app_launch'],
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-8',
@@ -881,6 +885,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['VS Code (3.4 GB)', 'Chrome (2.5 GB)'],
         markers: ['memory_leak'],
         incidentCode: 'INCIDENT #193',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-9',
@@ -915,6 +920,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['VS Code (4.1 GB)', 'Chrome (2.6 GB)'],
         markers: ['memory_leak'],
         incidentCode: 'INCIDENT #193',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-10',
@@ -949,6 +955,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['Chrome (2.8 GB)', 'SearchIndexer.exe'],
         markers: ['cpu_spike', 'memory_leak'],
         incidentCode: 'INCIDENT #191',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-11',
@@ -992,6 +999,7 @@ export function createInitialCortexState(): CortexState {
         affectedApps: ['Chrome (2.8 GB)', 'VS Code (4.1 GB)'],
         markers: ['memory_leak'],
         incidentCode: 'INCIDENT #191',
+        source: 'simulated',
         correlatedEvents: [
           {
             id: 'ev-13',
@@ -1396,6 +1404,7 @@ function appendTwinSnapshot(state: CortexState, note: string, cause: string): Ti
       .slice(0, 2)
       .map((p) => `${p.name} (${p.ramGb} GB)`),
     markers,
+    source: 'simulated',
     correlatedEvents: [
       {
         id: nextUid('ev'),
@@ -1835,6 +1844,30 @@ export function toggleStartupApp(state: CortexState, appId: string): CortexState
   };
 }
 
+export function disableStartupApp(state: CortexState, appId: string): CortexState {
+  const target = state.startupApps.find((a) => a.id === appId);
+  if (!target || !target.enabled) return state;
+
+  const nextStartupApps = state.startupApps.map((a) =>
+    a.id === appId ? { ...a, enabled: false } : a,
+  );
+
+  return {
+    ...state,
+    startupApps: nextStartupApps,
+    activityLog: [
+      {
+        id: nextUid('act-su-disable'),
+        timestamp: new Date().toLocaleTimeString([], { hour12: false }),
+        actor: 'Operator' as const,
+        summary: `Disabled ${target.name} at Windows startup`,
+        outcome: `Saved ${target.bootDelaySec}s boot time`,
+      },
+      ...state.activityLog,
+    ].slice(0, 12),
+  };
+}
+
 export function triggerAutomationRule(state: CortexState, ruleId: string): CortexState {
   const rule = state.automationRules.find((r) => r.id === ruleId);
   if (!rule) return state;
@@ -2115,12 +2148,13 @@ export function computeDigitalTwinStatus(
   return {
     snapshotCount: snapshots.length,
     maxRingCapacity: 14,
-    retentionPeriod: '24h live ring · 7d archive',
+    retentionPeriod: 'Session ring · max 14 frames · browser storage',
     timelineCoverage:
       first && last ? `${first.timeLabel} → ${last.timeLabel}` : 'No frames',
     incidentCount: state.incidents.length,
     activeIncidentCount,
-    dataFreshness: streaming ? 'Live · 1.8s sync' : 'Paused · Snapshot held',
+    dataFreshness: streaming ? 'Simulated · 1.8s tick' : 'Paused · snapshot held',
+    dataSource: last?.source ?? 'simulated',
     latestTimeLabel: last?.timeLabel ?? 'Now',
   };
 }
