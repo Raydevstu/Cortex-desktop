@@ -56,7 +56,66 @@ function buildSeries(
   });
 }
 
-export function createInitialCortexState(): CortexState {
+export const LIVE_TWIN_RING_CAPACITY = 60;
+
+export interface TwinArchiveStats {
+  count: number;
+  oldestIso?: string;
+  newestIso?: string;
+}
+
+export const SSR_SEED_ANCHOR_MS = Date.UTC(2026, 11, 16, 22, 0, 0);
+
+export interface ClockFormatOptions {
+  locale?: string;
+  timeZone?: string;
+}
+
+function formatClockTimeLabel(ms: number, opts?: ClockFormatOptions): string {
+  return new Date(ms).toLocaleTimeString(opts?.locale ?? [], {
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(opts?.timeZone ? { timeZone: opts.timeZone } : {}),
+  });
+}
+
+function formatClockOffset(ms: number, opts?: ClockFormatOptions): string {
+  return new Date(ms).toLocaleTimeString(opts?.locale ?? [], {
+    hour12: false,
+    ...(opts?.timeZone ? { timeZone: opts.timeZone } : {}),
+  });
+}
+
+function formatDurationSpan(spanMs: number): string {
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return '< 1m span';
+  const totalMinutes = Math.round(spanMs / 60_000);
+  if (totalMinutes < 1) return '< 1m span';
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const mins = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h span`;
+  if (hours > 0) return `${hours}h ${mins}m span`;
+  return `${mins}m span`;
+}
+
+export function createInitialCortexState(
+  now: number = Date.now(),
+  formatOpts?: ClockFormatOptions,
+): CortexState {
+  const baselineMs = now - 4 * 60 * 60 * 1000;
+  const frameMs = [
+    baselineMs,
+    baselineMs + 75 * 60_000,
+    baselineMs + 82 * 60_000,
+    baselineMs + 90 * 60_000,
+    baselineMs + 95 * 60_000,
+    baselineMs + 104 * 60_000,
+    baselineMs + 112 * 60_000,
+    baselineMs + 120 * 60_000,
+  ] as const;
+  const frameLabels = frameMs.map((ms) => formatClockTimeLabel(ms, formatOpts));
+  const frameIsos = frameMs.map((ms) => new Date(ms).toISOString());
+
   const initialMetrics: SystemMetrics = {
     cpuPct: 42,
     cpuTempC: 58,
@@ -627,8 +686,8 @@ export function createInitialCortexState(): CortexState {
         impactSummary: 'RAM climbed +2.1 GB over 90 minutes',
         severity: 'High',
         duration: 'Ongoing',
-        timestamp: '3:35 PM',
-        startTime: '3:35 PM',
+        timestamp: frameLabels[4],
+        startTime: frameLabels[4],
         affectedProcesses: ['Code.exe', 'chrome.exe'],
         frameId: 'tl-5',
         autoResolved: false,
@@ -642,8 +701,8 @@ export function createInitialCortexState(): CortexState {
         impactSummary: 'Memory pressure +2.8 GB · GPU compositor elevated',
         severity: 'Moderate',
         duration: '22 minutes',
-        timestamp: '3:52 PM',
-        startTime: '3:52 PM',
+        timestamp: frameLabels[6],
+        startTime: frameLabels[6],
         affectedProcesses: ['chrome.exe', 'SearchIndexer.exe'],
         frameId: 'tl-7',
         autoResolved: false,
@@ -657,8 +716,8 @@ export function createInitialCortexState(): CortexState {
         impactSummary: 'CPU spike 87% · Frame pacing drop (-32 FPS)',
         severity: 'High',
         duration: '14 minutes',
-        timestamp: '3:15 PM',
-        startTime: '3:15 PM',
+        timestamp: frameLabels[1],
+        startTime: frameLabels[1],
         affectedProcesses: ['TiWorker.exe', 'SearchIndexer.exe', 'chrome.exe'],
         frameId: 'tl-2',
         autoResolved: true,
@@ -668,21 +727,21 @@ export function createInitialCortexState(): CortexState {
     activityLog: [
       {
         id: 'act-1',
-        timestamp: '15:18:04',
+        timestamp: formatClockOffset(frameMs[7] - 41 * 60_000, formatOpts),
         actor: 'Cortex AI',
         summary: 'Detected Chrome tab overload & VS Code heap growth',
         outcome: 'Staged 4.8 GB recovery plan',
       },
       {
         id: 'act-2',
-        timestamp: '14:14:22',
+        timestamp: formatClockOffset(frameMs[0] + 14 * 60_000, formatOpts),
         actor: 'Rule Engine',
         summary: 'Throttled SearchIndexer during active Figma session',
         outcome: 'Saved 11% CPU',
       },
       {
         id: 'act-3',
-        timestamp: '13:02:10',
+        timestamp: formatClockOffset(frameMs[0] - 58 * 60_000, formatOpts),
         actor: 'Cortex AI',
         summary: 'Completed daily SSD SMART & driver integrity scan',
         outcome: 'SSD Health 97% · Nominal',
@@ -691,8 +750,8 @@ export function createInitialCortexState(): CortexState {
     timelineSnapshots: [
       {
         id: 'tl-1',
-        timeLabel: '2:00 PM',
-        timestampIso: '2026-12-16T14:00:00-08:00',
+        timeLabel: frameLabels[0],
+        timestampIso: frameIsos[0],
         cpu: 24,
         ram: 52,
         ramUsedGb: 16.6,
@@ -718,7 +777,7 @@ export function createInitialCortexState(): CortexState {
             detail: 'Cold workspace boot completed in 3.2s on balanced scheduler',
             category: 'app_launch',
             severity: 'Low',
-            timestampOffset: '14:00:04',
+            timestampOffset: formatClockOffset(frameMs[0] + 4_000, formatOpts),
             processName: 'Code.exe',
           },
           {
@@ -727,15 +786,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'WebGL compositor allocated 410 MB VRAM',
             category: 'app_launch',
             severity: 'Low',
-            timestampOffset: '14:01:18',
+            timestampOffset: formatClockOffset(frameMs[0] + 78_000, formatOpts),
             processName: 'chrome.exe',
           },
         ],
       },
       {
         id: 'tl-2',
-        timeLabel: '3:15 PM',
-        timestampIso: '2026-12-16T15:15:00-08:00',
+        timeLabel: frameLabels[1],
+        timestampIso: frameIsos[1],
         cpu: 87,
         ram: 71,
         ramUsedGb: 22.7,
@@ -762,7 +821,7 @@ export function createInitialCortexState(): CortexState {
             detail: 'TiWorker.exe spawned 6 decompression worker threads',
             category: 'system_update',
             severity: 'High',
-            timestampOffset: '15:15:02',
+            timestampOffset: formatClockOffset(frameMs[1] + 2_000, formatOpts),
             processName: 'TiWorker.exe',
           },
           {
@@ -771,7 +830,7 @@ export function createInitialCortexState(): CortexState {
             detail: 'Package temp hit 79°C; FPS dipped -32 frames',
             category: 'cpu_spike',
             severity: 'High',
-            timestampOffset: '15:15:39',
+            timestampOffset: formatClockOffset(frameMs[1] + 39_000, formatOpts),
             processName: 'SearchIndexer.exe',
           },
           {
@@ -780,15 +839,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'Disk read queue reached 480 MB/s across C:\\Windows',
             category: 'system_update',
             severity: 'Moderate',
-            timestampOffset: '15:16:12',
+            timestampOffset: formatClockOffset(frameMs[1] + 72_000, formatOpts),
             processName: 'MsMpEng.exe',
           },
         ],
       },
       {
         id: 'tl-3',
-        timeLabel: '3:22 PM',
-        timestampIso: '2026-12-16T15:22:00-08:00',
+        timeLabel: frameLabels[2],
+        timestampIso: frameIsos[2],
         cpu: 74,
         ram: 69,
         ramUsedGb: 22.1,
@@ -815,7 +874,7 @@ export function createInitialCortexState(): CortexState {
             detail: 'Servicing stack released 4 worker threads; auto-mitigation active',
             category: 'system_update',
             severity: 'Moderate',
-            timestampOffset: '15:22:10',
+            timestampOffset: formatClockOffset(frameMs[2] + 10_000, formatOpts),
             processName: 'TiWorker.exe',
           },
           {
@@ -824,15 +883,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'Search protocol host scanning newly patched assemblies',
             category: 'cpu_spike',
             severity: 'Moderate',
-            timestampOffset: '15:22:48',
+            timestampOffset: formatClockOffset(frameMs[2] + 48_000, formatOpts),
             processName: 'SearchIndexer.exe',
           },
         ],
       },
       {
         id: 'tl-4',
-        timeLabel: '3:30 PM',
-        timestampIso: '2026-12-16T15:30:00-08:00',
+        timeLabel: frameLabels[3],
+        timestampIso: frameIsos[3],
         cpu: 38,
         ram: 61,
         ramUsedGb: 19.4,
@@ -858,15 +917,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'WebView2 background renderer and voice hook attached',
             category: 'app_launch',
             severity: 'Moderate',
-            timestampOffset: '15:30:11',
+            timestampOffset: formatClockOffset(frameMs[3] + 11_000, formatOpts),
             processName: 'ms-teams.exe',
           },
         ],
       },
       {
         id: 'tl-5',
-        timeLabel: '3:35 PM',
-        timestampIso: '2026-12-16T15:35:00-08:00',
+        timeLabel: frameLabels[4],
+        timestampIso: frameIsos[4],
         cpu: 49,
         ram: 66,
         ramUsedGb: 21.1,
@@ -893,15 +952,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'TypeScript language server retaining closed AST snapshots',
             category: 'memory_leak',
             severity: 'High',
-            timestampOffset: '15:35:24',
+            timestampOffset: formatClockOffset(frameMs[4] + 24_000, formatOpts),
             processName: 'Code.exe',
           },
         ],
       },
       {
         id: 'tl-6',
-        timeLabel: '3:44 PM',
-        timestampIso: '2026-12-16T15:44:00-08:00',
+        timeLabel: frameLabels[5],
+        timestampIso: frameIsos[5],
         cpu: 53,
         ram: 72,
         ramUsedGb: 22.9,
@@ -928,15 +987,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'Cortex Leak Containment rule triggered advisory isolation',
             category: 'memory_leak',
             severity: 'High',
-            timestampOffset: '15:44:05',
+            timestampOffset: formatClockOffset(frameMs[5] + 5_000, formatOpts),
             processName: 'Code.exe',
           },
         ],
       },
       {
         id: 'tl-7',
-        timeLabel: '3:52 PM',
-        timestampIso: '2026-12-16T15:52:00-08:00',
+        timeLabel: frameLabels[6],
+        timestampIso: frameIsos[6],
         cpu: 61,
         ram: 70,
         ramUsedGb: 22.3,
@@ -963,7 +1022,7 @@ export function createInitialCortexState(): CortexState {
             detail: 'Sleeping tabs disabled; 17 idle renderers holding 1.12 GB',
             category: 'memory_leak',
             severity: 'High',
-            timestampOffset: '15:52:19',
+            timestampOffset: formatClockOffset(frameMs[6] + 19_000, formatOpts),
             processName: 'chrome.exe',
           },
           {
@@ -972,15 +1031,15 @@ export function createInitialCortexState(): CortexState {
             detail: 'Protocol host indexing newly cloned build directory',
             category: 'cpu_spike',
             severity: 'Moderate',
-            timestampOffset: '15:52:44',
+            timestampOffset: formatClockOffset(frameMs[6] + 44_000, formatOpts),
             processName: 'SearchIndexer.exe',
           },
         ],
       },
       {
         id: 'tl-8',
-        timeLabel: '4:00 PM',
-        timestampIso: '2026-12-16T16:00:00-08:00',
+        timeLabel: frameLabels[7],
+        timestampIso: frameIsos[7],
         cpu: 42,
         ram: 68,
         ramUsedGb: 21.8,
@@ -1007,7 +1066,7 @@ export function createInitialCortexState(): CortexState {
             detail: '1.4 GB recoverable immediately via tab suspension',
             category: 'memory_leak',
             severity: 'High',
-            timestampOffset: '16:00:02',
+            timestampOffset: formatClockOffset(frameMs[7] + 2_000, formatOpts),
             processName: 'chrome.exe',
           },
           {
@@ -1016,12 +1075,13 @@ export function createInitialCortexState(): CortexState {
             detail: 'Extension Host predicted to drive RAM to 95% in 48 min',
             category: 'memory_leak',
             severity: 'High',
-            timestampOffset: '16:00:10',
+            timestampOffset: formatClockOffset(frameMs[7] + 10_000, formatOpts),
             processName: 'Code.exe',
           },
         ],
       },
     ],
+    lastCaptureTs: null,
   };
 }
 
@@ -1357,12 +1417,18 @@ export function computeBootTimeSummary(state: CortexState): {
   };
 }
 
-function appendTwinSnapshot(state: CortexState, note: string, cause: string): TimelineSnapshot[] {
+function buildTwinSnapshot(
+  state: CortexState,
+  note: string,
+  cause: string,
+  nowMs: number,
+  impactDuration: string,
+): TimelineSnapshot {
   const health = computeHealthBreakdown(state);
   const ramPct = computeRamPct(state.metrics);
   const diskPct = computeDiskPct(state.metrics);
-  const now = new Date();
-  const baseLabel = now.toLocaleTimeString([], {
+  const nowDate = new Date(nowMs);
+  const baseLabel = nowDate.toLocaleTimeString([], {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
@@ -1380,10 +1446,10 @@ function appendTwinSnapshot(state: CortexState, note: string, cause: string): Ti
   if (cause.toLowerCase().includes('goal')) markers.push('system_update');
   if (markers.length === 0) markers.push('app_launch');
 
-  const nextSnap: TimelineSnapshot = {
+  return {
     id: nextUid('tl'),
     timeLabel,
-    timestampIso: now.toISOString(),
+    timestampIso: nowDate.toISOString(),
     cpu: state.metrics.cpuPct,
     ram: ramPct,
     ramUsedGb: state.metrics.ramUsedGb,
@@ -1398,7 +1464,7 @@ function appendTwinSnapshot(state: CortexState, note: string, cause: string): Ti
     healthScore: health.score,
     note,
     cause,
-    impactDuration: 'Live Snapshot',
+    impactDuration,
     affectedApps: state.processes
       .filter((p) => !p.optimized)
       .slice(0, 2)
@@ -1412,7 +1478,7 @@ function appendTwinSnapshot(state: CortexState, note: string, cause: string): Ti
         detail: `Health ${health.score}/100 · RAM ${state.metrics.ramUsedGb} GB`,
         category: markers[0],
         severity: health.score >= 85 ? 'Low' : 'Moderate',
-        timestampOffset: now.toLocaleTimeString([], { hour12: false }),
+        timestampOffset: nowDate.toLocaleTimeString([], { hour12: false }),
       },
       {
         id: nextUid('ev'),
@@ -1420,13 +1486,39 @@ function appendTwinSnapshot(state: CortexState, note: string, cause: string): Ti
         detail: cause,
         category: markers[0],
         severity: 'Low',
-        timestampOffset: now.toLocaleTimeString([], { hour12: false }),
+        timestampOffset: nowDate.toLocaleTimeString([], { hour12: false }),
         processName: topProc?.executable,
       },
     ],
   };
+}
 
-  return [...state.timelineSnapshots.slice(-13), nextSnap];
+function appendTwinSnapshot(state: CortexState, note: string, cause: string): TimelineSnapshot[] {
+  const nextSnap = buildTwinSnapshot(state, note, cause, Date.now(), 'Live Snapshot');
+  return [...state.timelineSnapshots.slice(-(LIVE_TWIN_RING_CAPACITY - 1)), nextSnap];
+}
+
+export function captureTwinSnapshot(
+  state: CortexState,
+  now: number = Date.now(),
+): CortexState {
+  const ramPct = computeRamPct(state.metrics);
+  const note = `Periodic twin capture · CPU ${state.metrics.cpuPct}% · RAM ${ramPct}%`;
+  const nextSnap = buildTwinSnapshot(
+    state,
+    note,
+    'Periodic telemetry capture',
+    now,
+    'Periodic Capture',
+  );
+  return {
+    ...state,
+    timelineSnapshots: [
+      ...state.timelineSnapshots.slice(-(LIVE_TWIN_RING_CAPACITY - 1)),
+      nextSnap,
+    ],
+    lastCaptureTs: now,
+  };
 }
 
 export function tickLiveTelemetry(state: CortexState, stepSeed: number): CortexState {
@@ -2139,23 +2231,77 @@ export function computeRootCauseInsightReport(state: CortexState): RootCauseInsi
 export function computeDigitalTwinStatus(
   state: CortexState,
   streaming: boolean,
+  archiveStats?: TwinArchiveStats,
+): DigitalTwinStatusSummary;
+export function computeDigitalTwinStatus(
+  state: CortexState,
+  archiveStats?: TwinArchiveStats,
+): DigitalTwinStatusSummary;
+export function computeDigitalTwinStatus(
+  state: CortexState,
+  streamingOrArchiveStats: boolean | TwinArchiveStats = true,
+  maybeArchiveStats?: TwinArchiveStats,
 ): DigitalTwinStatusSummary {
+  const streaming =
+    typeof streamingOrArchiveStats === 'boolean' ? streamingOrArchiveStats : true;
+  const archiveStats =
+    typeof streamingOrArchiveStats === 'boolean'
+      ? maybeArchiveStats
+      : streamingOrArchiveStats;
+
   const snapshots = state.timelineSnapshots;
   const first = snapshots[0];
   const last = snapshots[snapshots.length - 1];
   const activeIncidentCount = state.incidents.filter((i) => i.status === 'Monitoring').length;
 
+  const candidateTimestamps = [
+    ...snapshots.map((s) => Date.parse(s.timestampIso)),
+    archiveStats?.oldestIso ? Date.parse(archiveStats.oldestIso) : Number.NaN,
+    archiveStats?.newestIso ? Date.parse(archiveStats.newestIso) : Number.NaN,
+  ].filter((ms) => Number.isFinite(ms));
+
+  const minMs =
+    candidateTimestamps.length > 0 ? Math.min(...candidateTimestamps) : Number.NaN;
+  const maxMs =
+    candidateTimestamps.length > 0 ? Math.max(...candidateTimestamps) : Number.NaN;
+  const spanLabel =
+    Number.isFinite(minMs) && Number.isFinite(maxMs)
+      ? formatDurationSpan(maxMs - minMs)
+      : '0 frames';
+
+  const oldestCoverageLabel =
+    archiveStats?.oldestIso &&
+    Number.isFinite(Date.parse(archiveStats.oldestIso)) &&
+    (!first || Date.parse(archiveStats.oldestIso) < Date.parse(first.timestampIso))
+      ? formatClockTimeLabel(Date.parse(archiveStats.oldestIso))
+      : first?.timeLabel;
+
+  const newestCoverageLabel =
+    archiveStats?.newestIso &&
+    Number.isFinite(Date.parse(archiveStats.newestIso)) &&
+    (!last || Date.parse(archiveStats.newestIso) > Date.parse(last.timestampIso))
+      ? formatClockTimeLabel(Date.parse(archiveStats.newestIso))
+      : last?.timeLabel;
+
+  const retentionPeriod =
+    archiveStats !== undefined
+      ? `${spanLabel} · ${snapshots.length} ring · ${archiveStats.count} archived`
+      : `${spanLabel} · ${snapshots.length} in ring`;
+
   return {
     snapshotCount: snapshots.length,
-    maxRingCapacity: 14,
-    retentionPeriod: 'Session ring · max 14 frames · browser storage',
+    maxRingCapacity: LIVE_TWIN_RING_CAPACITY,
+    ...(archiveStats !== undefined ? { archiveCount: archiveStats.count } : {}),
+    retentionPeriod,
     timelineCoverage:
-      first && last ? `${first.timeLabel} → ${last.timeLabel}` : 'No frames',
+      oldestCoverageLabel && newestCoverageLabel
+        ? `${oldestCoverageLabel} → ${newestCoverageLabel}`
+        : 'No frames',
     incidentCount: state.incidents.length,
     activeIncidentCount,
     dataFreshness: streaming ? 'Simulated · 1.8s tick' : 'Paused · snapshot held',
     dataSource: last?.source ?? 'simulated',
-    latestTimeLabel: last?.timeLabel ?? 'Now',
+    latestTimeLabel: newestCoverageLabel ?? 'Now',
   };
 }
 

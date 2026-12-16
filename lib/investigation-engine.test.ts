@@ -26,7 +26,7 @@ test('investigateSystem analyzes Digital Twin snapshots, incidents, timelines, a
   assert.equal(primary.rank, 1);
   assert.ok(primary.rootCause.includes('Visual Studio Code'));
   assert.ok(primary.confidencePct >= 80 && primary.confidencePct <= 99);
-  assert.equal(primary.startedTime, '3:35 PM');
+  assert.equal(primary.startedTime, state.timelineSnapshots[4].timeLabel);
   assert.ok(primary.impact.length > 0);
   assert.ok(primary.trigger.length > 0);
   assert.ok(primary.evidence.length >= 3);

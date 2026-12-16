@@ -7,7 +7,9 @@ import type {
   TimelineMarkerCategory,
 } from '@/lib/cortex-types';
 import {
+  SSR_SEED_ANCHOR_MS,
   applyGoalMode,
+  captureTwinSnapshot,
   cleanSelectedStorage,
   createInitialCortexState,
   disableStartupApp,
@@ -21,6 +23,21 @@ import {
 } from '@/lib/cortex-engine';
 import { activeTelemetrySource } from '@/lib/telemetry-source';
 import { parsePersistedState } from '@/lib/persistence';
+import {
+  DEFAULT_CAPTURE_INTERVAL_MS,
+  captureDue,
+} from '@/lib/twin-retention';
+import { createTwinArchive } from '@/lib/twin-archive';
+
+export const twinArchive = createTwinArchive();
+
+function mirrorLatestSnapshotToArchive(state: CortexState): void {
+  const latest = state.timelineSnapshots[state.timelineSnapshots.length - 1];
+  if (!latest) return;
+  void twinArchive.append(latest).catch(() => {
+    // Fire-and-forget archive mirroring; never block live ticks or actions
+  });
+}
 
 export type DvrMarkerFilter = TimelineMarkerCategory | 'all' | 'incident';
 export type DvrPlaybackSpeed = 1 | 2 | 4;
@@ -85,7 +102,10 @@ function clampFrame(index: number, count: number): number {
 }
 
 export const useCortexStore = create<CortexStoreState>((set) => ({
-  cortex: createInitialCortexState(),
+  cortex: createInitialCortexState(SSR_SEED_ANCHOR_MS, {
+    locale: 'en-US',
+    timeZone: 'UTC',
+  }),
   hydrated: false,
   streaming: true,
   tickSeed: 1,
@@ -106,7 +126,15 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
     set((state) => {
       const envelope = parsePersistedState(rawJson);
       if (!envelope) {
-        return { hydrated: true };
+        const fresh = createInitialCortexState(Date.now());
+        return {
+          cortex: fresh,
+          hydrated: true,
+          dvrFrameIndex: clampFrame(
+            state.dvrFrameIndex,
+            fresh.timelineSnapshots.length,
+          ),
+        };
       }
       return {
         cortex: envelope.state,
@@ -123,15 +151,28 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
   tickTelemetry: () =>
     set((state) => {
       const nextSeed = state.tickSeed + 1;
+      let nextCortex = activeTelemetrySource.tick(state.cortex, nextSeed);
+      const now = Date.now();
+      if (
+        captureDue(
+          nextCortex.lastCaptureTs,
+          now,
+          DEFAULT_CAPTURE_INTERVAL_MS,
+        )
+      ) {
+        nextCortex = captureTwinSnapshot(nextCortex, now);
+        mirrorLatestSnapshotToArchive(nextCortex);
+      }
       return {
         tickSeed: nextSeed,
-        cortex: activeTelemetrySource.tick(state.cortex, nextSeed),
+        cortex: nextCortex,
       };
     }),
 
   optimizeAll: () =>
     set((state) => {
       const next = optimizeAllBottlenecks(state.cortex);
+      mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
         dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
@@ -141,6 +182,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
   optimizeProcess: (processId) =>
     set((state) => {
       const next = optimizeProcessById(state.cortex, processId);
+      mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
         dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
@@ -150,6 +192,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
   applyGoal: (goal) =>
     set((state) => {
       const next = applyGoalMode(state.cortex, goal);
+      mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
         dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
@@ -241,6 +284,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       }
       if (decision.actionType === 'optimize_process') {
         const next = optimizeProcessById(state.cortex, decision.targetId);
+        mirrorLatestSnapshotToArchive(next);
         return {
           cortex: next,
           dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),

@@ -252,6 +252,7 @@ export const CortexStateSchema: z.ZodType<CortexState> = z.object({
   incidents: z.array(IncidentReportSchema),
   activityLog: z.array(ActivityEventSchema),
   timelineSnapshots: z.array(TimelineSnapshotSchema),
+  lastCaptureTs: z.number().finite().nullable().default(null),
 });
 
 export interface PersistedCortexEnvelope {

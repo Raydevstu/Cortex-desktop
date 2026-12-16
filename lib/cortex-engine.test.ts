@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyGoalMode,
   buildDvrChartSeries,
+  captureTwinSnapshot,
   cleanSelectedStorage,
   compareTwinSnapshots,
   computeBootTimeSummary,
@@ -19,6 +20,8 @@ import {
   deriveDvrIncidentWindows,
   evaluateProcessRisk,
   filterSnapshotsByMarker,
+  LIVE_TWIN_RING_CAPACITY,
+  SSR_SEED_ANCHOR_MS,
   optimizeAllBottlenecks,
   optimizeProcessById,
   organizeDesktopWorkspace,
@@ -152,8 +155,8 @@ test('DVR production model derives incident windows, chart series, and marker fi
   const windows = deriveDvrIncidentWindows(state);
   assert.equal(windows.length, 3);
   assert.equal(windows[0].incidentCode, 'INCIDENT #192');
-  assert.equal(windows[0].startTimeLabel, '3:15 PM');
-  assert.equal(windows[0].endTimeLabel, '3:22 PM');
+  assert.equal(windows[0].startTimeLabel, state.timelineSnapshots[1].timeLabel);
+  assert.equal(windows[0].endTimeLabel, state.timelineSnapshots[2].timeLabel);
 
   const series = buildDvrChartSeries(state);
   assert.equal(series.length, 8);
@@ -236,13 +239,86 @@ test('observability selectors compute explainable health, what changed, root cau
 
   const twinStatus = computeDigitalTwinStatus(state, true);
   assert.equal(twinStatus.snapshotCount, 8);
+  assert.equal(twinStatus.maxRingCapacity, LIVE_TWIN_RING_CAPACITY);
   assert.equal(twinStatus.activeIncidentCount, 2);
-  assert.equal(twinStatus.retentionPeriod, 'Session ring · max 14 frames · browser storage');
+  assert.match(twinStatus.retentionPeriod, /span · 8 in ring$/);
   assert.match(twinStatus.dataFreshness, /Simulated/);
+
+  const archivedStatus = computeDigitalTwinStatus(state, true, {
+    count: 42,
+    oldestIso: new Date(Date.parse(state.timelineSnapshots[0].timestampIso) - 24 * 60 * 60 * 1000).toISOString(),
+    newestIso: state.timelineSnapshots[state.timelineSnapshots.length - 1].timestampIso,
+  });
+  assert.equal(archivedStatus.archiveCount, 42);
+  assert.match(archivedStatus.retentionPeriod, /8 ring · 42 archived$/);
 
   for (const inc of state.incidents) {
     assert.ok(inc.startTime.length > 0);
     assert.ok(inc.affectedProcesses.length > 0);
   }
 });
+
+test('createInitialCortexState generates deterministic relative seed timestamps and incident links', () => {
+  const fixedNow = Date.UTC(2026, 11, 16, 18, 0, 0);
+  const a = createInitialCortexState(fixedNow);
+  const b = createInitialCortexState(fixedNow);
+
+  assert.equal(a.lastCaptureTs, null);
+  assert.deepEqual(
+    a.timelineSnapshots.map((s) => s.timestampIso),
+    b.timelineSnapshots.map((s) => s.timestampIso),
+  );
+  assert.equal(
+    a.timelineSnapshots[0].timestampIso,
+    new Date(fixedNow - 4 * 60 * 60 * 1000).toISOString(),
+  );
+  for (let i = 1; i < a.timelineSnapshots.length; i += 1) {
+    assert.ok(
+      Date.parse(a.timelineSnapshots[i].timestampIso) >
+        Date.parse(a.timelineSnapshots[i - 1].timestampIso),
+    );
+  }
+  const inc193 = a.incidents.find((inc) => inc.id === 'inc-193')!;
+  assert.equal(inc193.startTime, a.timelineSnapshots[4].timeLabel);
+});
+
+test('captureTwinSnapshot appends periodic frame, sets lastCaptureTs, and enforces 60-frame live ring', () => {
+  const baseTime = Date.UTC(2026, 11, 16, 18, 0, 0);
+  let state = createInitialCortexState(baseTime);
+
+  for (let i = 1; i <= 65; i += 1) {
+    state = captureTwinSnapshot(state, baseTime + i * 30_000);
+  }
+
+  assert.equal(state.timelineSnapshots.length, LIVE_TWIN_RING_CAPACITY);
+  assert.equal(state.lastCaptureTs, baseTime + 65 * 30_000);
+  const latest = state.timelineSnapshots[state.timelineSnapshots.length - 1];
+  assert.equal(latest.source, 'simulated');
+  assert.equal(latest.cause, 'Periodic telemetry capture');
+  assert.equal(latest.timestampIso, new Date(baseTime + 65 * 30_000).toISOString());
+});
+
+test('SSR_SEED_ANCHOR_MS with pinned locale/timeZone produces deterministic output and hydrateFromStorage refreshes empty storage', () => {
+  const ssrA = createInitialCortexState(SSR_SEED_ANCHOR_MS, {
+    locale: 'en-US',
+    timeZone: 'UTC',
+  });
+  const ssrB = createInitialCortexState(SSR_SEED_ANCHOR_MS, {
+    locale: 'en-US',
+    timeZone: 'UTC',
+  });
+
+  assert.deepEqual(ssrA, ssrB);
+  assert.equal(ssrA.timelineSnapshots[0].timeLabel, '6:00 PM');
+
+  useCortexStore.getState().hydrateFromStorage(null);
+  const afterHydrate = useCortexStore.getState();
+  assert.equal(afterHydrate.hydrated, true);
+  assert.ok(
+    Date.parse(afterHydrate.cortex.timelineSnapshots[0].timestampIso) >
+      Date.parse('2026-01-01T00:00:00.000Z'),
+  );
+});
+
+
 

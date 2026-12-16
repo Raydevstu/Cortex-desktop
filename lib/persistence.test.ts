@@ -83,3 +83,21 @@ test('persistence rejects unknown future schemaVersion', () => {
     console.warn = originalWarn;
   }
 });
+
+test('persistence migrates state missing lastCaptureTs by defaulting it to null', () => {
+  const initial = createInitialCortexState();
+  const { lastCaptureTs: _omitted, ...withoutLastCaptureTs } = initial;
+  void _omitted;
+
+  const parsed = parsePersistedState(
+    JSON.stringify({
+      schemaVersion: STORAGE_SCHEMA_VERSION,
+      savedAtIso: '2026-12-16T16:00:00.000Z',
+      state: withoutLastCaptureTs,
+    }),
+  );
+
+  assert.ok(parsed);
+  assert.equal(parsed.state.lastCaptureTs, null);
+});
+

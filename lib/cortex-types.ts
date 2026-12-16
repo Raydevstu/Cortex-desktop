@@ -308,6 +308,7 @@ export interface RootCauseInsightReport {
 export interface DigitalTwinStatusSummary {
   snapshotCount: number;
   maxRingCapacity: number;
+  archiveCount?: number;
   retentionPeriod: string;
   timelineCoverage: string;
   incidentCount: number;
@@ -367,6 +368,7 @@ export interface CortexState {
   incidents: IncidentReport[];
   activityLog: ActivityEvent[];
   timelineSnapshots: TimelineSnapshot[];
+  lastCaptureTs: number | null;
 }
 
 export interface CopilotActionSuggestion {
