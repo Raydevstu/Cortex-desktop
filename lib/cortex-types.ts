@@ -161,8 +161,15 @@ export interface SystemAlert {
   };
 }
 
+export interface DetectionBookkeeping {
+  breachStreak: number;
+  clearStreak: number;
+  lastSeenIso: string;
+}
+
 export interface IncidentReport {
   id: string;
+  key: string;
   incidentCode: string;
   title: string;
   rootCause: string;
@@ -171,6 +178,10 @@ export interface IncidentReport {
   duration: string;
   timestamp: string;
   startTime: string;
+  detectedIso: string;
+  lastSeenIso: string;
+  breachStreak?: number;
+  clearStreak?: number;
   affectedProcesses: string[];
   frameId?: string;
   autoResolved: boolean;
@@ -368,6 +379,7 @@ export interface CortexState {
   automationRules: AutomationRule[];
   alerts: SystemAlert[];
   incidents: IncidentReport[];
+  detection: Record<string, DetectionBookkeeping>;
   activityLog: ActivityEvent[];
   timelineSnapshots: TimelineSnapshot[];
   lastCaptureTs: number | null;

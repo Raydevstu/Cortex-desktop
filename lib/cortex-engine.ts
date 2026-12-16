@@ -18,6 +18,7 @@ import type {
   TwinComparisonDelta,
   WhatChangedSummary,
 } from './cortex-types';
+import { isIncidentConditionCleared } from './incident-engine';
 
 let uidCounter = 0;
 
@@ -680,6 +681,7 @@ export function createInitialCortexState(
     incidents: [
       {
         id: 'inc-193',
+        key: 'memory_leak:Code.exe',
         incidentCode: 'INCIDENT #193',
         title: 'IDE Extension Host steady heap growth',
         rootCause: 'TypeScript language server retaining closed workspace ASTs',
@@ -688,6 +690,10 @@ export function createInitialCortexState(
         duration: 'Ongoing',
         timestamp: frameLabels[4],
         startTime: frameLabels[4],
+        detectedIso: frameIsos[4],
+        lastSeenIso: frameIsos[7],
+        breachStreak: 3,
+        clearStreak: 0,
         affectedProcesses: ['Code.exe', 'chrome.exe'],
         frameId: 'tl-5',
         autoResolved: false,
@@ -695,6 +701,7 @@ export function createInitialCortexState(
       },
       {
         id: 'inc-191',
+        key: 'process_memory:chrome.exe',
         incidentCode: 'INCIDENT #191',
         title: 'Browser renderer memory spike on WebGL canvas',
         rootCause: '22 un-suspended tabs in Google Chrome & SearchIndexer disk crawl',
@@ -703,6 +710,10 @@ export function createInitialCortexState(
         duration: '22 minutes',
         timestamp: frameLabels[6],
         startTime: frameLabels[6],
+        detectedIso: frameIsos[6],
+        lastSeenIso: frameIsos[7],
+        breachStreak: 3,
+        clearStreak: 0,
         affectedProcesses: ['chrome.exe', 'SearchIndexer.exe'],
         frameId: 'tl-7',
         autoResolved: false,
@@ -710,6 +721,7 @@ export function createInitialCortexState(
       },
       {
         id: 'inc-192',
+        key: 'cpu:TiWorker.exe',
         incidentCode: 'INCIDENT #192',
         title: 'Sustained CPU saturation (87%) & I/O contention',
         rootCause: 'Windows Search Indexer + Windows Update servicing',
@@ -718,6 +730,10 @@ export function createInitialCortexState(
         duration: '14 minutes',
         timestamp: frameLabels[1],
         startTime: frameLabels[1],
+        detectedIso: frameIsos[1],
+        lastSeenIso: frameIsos[2],
+        breachStreak: 3,
+        clearStreak: 3,
         affectedProcesses: ['TiWorker.exe', 'SearchIndexer.exe', 'chrome.exe'],
         frameId: 'tl-2',
         autoResolved: true,
@@ -1082,6 +1098,7 @@ export function createInitialCortexState(
       },
     ],
     lastCaptureTs: null,
+    detection: {},
   };
 }
 
@@ -1758,13 +1775,29 @@ export function optimizeProcessById(
     al.suggestedAction?.targetId === processId ? { ...al, resolved: true } : al,
   );
 
-  const nextIncidents = state.incidents.map((inc) =>
-    inc.rootCause.toLowerCase().includes(target.name.toLowerCase()) ||
-    (processId === 'vscode' && inc.id === 'inc-193') ||
-    (processId === 'chrome' && inc.id === 'inc-191')
-      ? { ...inc, status: 'Resolved' as const, autoResolved: true }
-      : inc,
-  );
+  const nextStateForEval: CortexState = {
+    ...state,
+    metrics: nextMetrics,
+    processes: nextProcesses,
+    alerts: nextAlerts,
+  };
+
+  const targetExec = target.executable.toLowerCase();
+  const nextIncidents = state.incidents.map((inc) => {
+    if (inc.status !== 'Monitoring') return inc;
+    const affectsTarget = inc.affectedProcesses.some(
+      (exec) => exec.toLowerCase() === targetExec,
+    );
+    if (!affectsTarget) return inc;
+    return isIncidentConditionCleared(inc, nextStateForEval)
+      ? {
+          ...inc,
+          status: 'Resolved' as const,
+          autoResolved: true,
+          lastSeenIso: new Date().toISOString(),
+        }
+      : inc;
+  });
 
   const nextState: CortexState = {
     ...state,

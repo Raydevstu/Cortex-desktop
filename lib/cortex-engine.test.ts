@@ -458,6 +458,83 @@ test('hydrateTwinArchive transitions BUFFERING -> LIVE, reconstructs latest 60 f
   assert.ok(store.cortex.activityLog[0].outcome.includes('Removed 1 frame'));
 });
 
+test('optimizeProcessById resolves dynamic Monitoring incident via affectedProcesses and keeps unrelated leak open', () => {
+  const base = createInitialCortexState(Date.UTC(2026, 11, 16, 18, 0, 0));
+
+  // Optimizing Chrome resolves inc-191 (process_memory:chrome.exe) without resolving inc-193 (memory_leak:Code.exe)
+  const afterChrome = optimizeProcessById(base, 'chrome');
+  assert.equal(afterChrome.incidents.find((i) => i.id === 'inc-191')?.status, 'Resolved');
+  assert.equal(afterChrome.incidents.find((i) => i.id === 'inc-193')?.status, 'Monitoring');
+
+  // Dynamic non-hardcoded incident targeting SearchIndexer.exe resolves when SearchIndexer is optimized
+  const dynInc = {
+    id: 'inc-dynamic-999',
+    key: 'cpu:SearchIndexer.exe',
+    incidentCode: 'INC-999',
+    title: 'Sustained CPU saturation (89%)',
+    rootCause: 'Primary contributor: Windows Search Indexer (SearchIndexer.exe at 32% CPU)',
+    impactSummary: 'CPU at 89%',
+    severity: 'High' as const,
+    duration: '2m',
+    timestamp: '6:00 PM',
+    startTime: '6:00 PM',
+    detectedIso: '2026-12-16T18:00:00.000Z',
+    lastSeenIso: '2026-12-16T18:02:00.000Z',
+    affectedProcesses: ['SearchIndexer.exe'],
+    autoResolved: false,
+    status: 'Monitoring' as const,
+  };
+  const withDynamic = {
+    ...base,
+    metrics: { ...base.metrics, cpuPct: 89 },
+    incidents: [dynInc, ...base.incidents],
+  };
+  const afterSearch = optimizeProcessById(withDynamic, 'search');
+  assert.equal(
+    afterSearch.incidents.find((i) => i.id === 'inc-dynamic-999')?.status,
+    'Resolved',
+  );
+});
+
+test('store resolveIncident dynamically optimizes matching affectedProcesses executable without hardcoded IDs', () => {
+  useCortexStore.getState().resetBaseline();
+  const initial = useCortexStore.getState().cortex;
+  const dynIncident = {
+    id: 'inc-dyn-resolve',
+    key: 'cpu:ms-teams.exe',
+    incidentCode: 'INC-501',
+    title: 'Sustained CPU saturation (88%)',
+    rootCause: 'Microsoft Teams background WebView2 loop',
+    impactSummary: 'CPU at 88%',
+    severity: 'Moderate' as const,
+    duration: '1m',
+    timestamp: '6:05 PM',
+    startTime: '6:05 PM',
+    detectedIso: '2026-12-16T18:05:00.000Z',
+    lastSeenIso: '2026-12-16T18:06:00.000Z',
+    affectedProcesses: ['ms-teams.exe'],
+    autoResolved: false,
+    status: 'Monitoring' as const,
+  };
+
+  useCortexStore.setState({
+    cortex: {
+      ...initial,
+      metrics: { ...initial.metrics, cpuPct: 88 },
+      incidents: [dynIncident, ...initial.incidents],
+    },
+  });
+
+  useCortexStore.getState().resolveIncident('inc-dyn-resolve');
+  const after = useCortexStore.getState().cortex;
+  assert.equal(after.processes.find((p) => p.id === 'teams')?.optimized, true);
+  assert.equal(
+    after.incidents.find((i) => i.id === 'inc-dyn-resolve')?.status,
+    'Resolved',
+  );
+});
+
+
 
 
 

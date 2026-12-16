@@ -148,21 +148,60 @@ const SystemAlertSchema = z.object({
     .optional(),
 });
 
-const IncidentReportSchema = z.object({
-  id: z.string(),
-  incidentCode: z.string(),
-  title: z.string(),
-  rootCause: z.string(),
-  impactSummary: z.string(),
-  severity: ImpactLevelSchema,
-  duration: z.string(),
-  timestamp: z.string(),
-  startTime: z.string(),
-  affectedProcesses: z.array(z.string()),
-  frameId: z.string().optional(),
-  autoResolved: z.boolean(),
-  status: z.enum(['Resolved', 'Monitoring']),
+const DetectionBookkeepingSchema = z.object({
+  breachStreak: z.number().finite(),
+  clearStreak: z.number().finite(),
+  lastSeenIso: z.string(),
 });
+
+const IncidentReportSchema = z
+  .object({
+    id: z.string(),
+    key: z.string().optional(),
+    incidentCode: z.string(),
+    title: z.string(),
+    rootCause: z.string(),
+    impactSummary: z.string(),
+    severity: ImpactLevelSchema,
+    duration: z.string(),
+    timestamp: z.string(),
+    startTime: z.string(),
+    detectedIso: z.string().optional(),
+    lastSeenIso: z.string().optional(),
+    breachStreak: z.number().finite().optional(),
+    clearStreak: z.number().finite().optional(),
+    affectedProcesses: z.array(z.string()),
+    frameId: z.string().optional(),
+    autoResolved: z.boolean(),
+    status: z.enum(['Resolved', 'Monitoring']),
+  })
+  .transform((raw) => {
+    const primaryProc = raw.affectedProcesses[0] ?? 'system';
+    const text = `${raw.title} ${raw.rootCause}`.toLowerCase();
+    const inferredType =
+      text.includes('leak') || text.includes('heap')
+        ? 'memory_leak'
+        : text.includes('cpu')
+          ? 'cpu'
+          : text.includes('disk')
+            ? 'disk'
+            : 'process_memory';
+    const fallbackKey = `${inferredType}:${primaryProc}`;
+    const fallbackIso =
+      raw.detectedIso ?? raw.lastSeenIso ?? new Date(0).toISOString();
+    return {
+      ...raw,
+      key: raw.key && raw.key.length > 0 ? raw.key : fallbackKey,
+      detectedIso:
+        raw.detectedIso && raw.detectedIso.length > 0
+          ? raw.detectedIso
+          : fallbackIso,
+      lastSeenIso:
+        raw.lastSeenIso && raw.lastSeenIso.length > 0
+          ? raw.lastSeenIso
+          : fallbackIso,
+    };
+  });
 
 const ActivityEventSchema = z.object({
   id: z.string(),
@@ -250,6 +289,7 @@ export const CortexStateSchema: z.ZodType<CortexState> = z.object({
   automationRules: z.array(AutomationRuleSchema),
   alerts: z.array(SystemAlertSchema),
   incidents: z.array(IncidentReportSchema),
+  detection: z.record(z.string(), DetectionBookkeepingSchema).default({}),
   activityLog: z.array(ActivityEventSchema),
   timelineSnapshots: z.array(TimelineSnapshotSchema),
   lastCaptureTs: z.number().finite().nullable().default(null),

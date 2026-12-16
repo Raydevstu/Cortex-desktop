@@ -101,3 +101,42 @@ test('persistence migrates state missing lastCaptureTs by defaulting it to null'
   assert.equal(parsed.state.lastCaptureTs, null);
 });
 
+test('persistence migrates legacy incidents missing key/detectedIso/lastSeenIso and state missing detection', () => {
+  const initial = createInitialCortexState();
+  const { detection: _omittedDetection, ...withoutDetection } = initial;
+  void _omittedDetection;
+
+  const legacyState = {
+    ...withoutDetection,
+    incidents: initial.incidents.map((inc) => {
+      const {
+        key: _k,
+        detectedIso: _d,
+        lastSeenIso: _l,
+        breachStreak: _b,
+        clearStreak: _c,
+        ...legacyInc
+      } = inc;
+      void _k;
+      void _d;
+      void _l;
+      void _b;
+      void _c;
+      return legacyInc;
+    }),
+  };
+
+  const parsed = parsePersistedState(JSON.stringify(legacyState));
+  assert.ok(parsed);
+  assert.deepEqual(parsed.state.detection, {});
+  assert.equal(parsed.state.incidents.length, initial.incidents.length);
+  for (const inc of parsed.state.incidents) {
+    assert.ok(inc.key.length > 0);
+    assert.ok(inc.detectedIso.length > 0);
+    assert.ok(inc.lastSeenIso.length > 0);
+  }
+  const inc193 = parsed.state.incidents.find((i) => i.id === 'inc-193')!;
+  assert.equal(inc193.key, 'memory_leak:Code.exe');
+});
+
+

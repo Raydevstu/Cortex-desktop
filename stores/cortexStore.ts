@@ -33,6 +33,7 @@ import {
   captureDue,
 } from '@/lib/twin-retention';
 import { createTwinArchive, type TwinArchive } from '@/lib/twin-archive';
+import { detectIncidents } from '@/lib/incident-engine';
 
 export const twinArchive = createTwinArchive();
 
@@ -398,9 +399,63 @@ export const useCortexStore = create<CortexStoreState>((set, get) => ({
         )
       ) {
         nextCortex = captureTwinSnapshot(nextCortex, now);
-        mirrorLatestSnapshotToArchive(nextCortex);
         captured = true;
       }
+
+      const detectionResult = detectIncidents(nextCortex, now);
+      nextCortex = {
+        ...nextCortex,
+        incidents: detectionResult.incidents,
+        processes: detectionResult.processes,
+        detection: detectionResult.detection,
+        activityLog:
+          detectionResult.activity.length > 0
+            ? [...detectionResult.activity, ...nextCortex.activityLog].slice(0, 12)
+            : nextCortex.activityLog,
+      };
+
+      if (detectionResult.createdIds.length > 0) {
+        if (!captured) {
+          nextCortex = captureTwinSnapshot(nextCortex, now);
+          captured = true;
+        }
+        const createdSet = new Set(detectionResult.createdIds);
+        const primaryCreated = nextCortex.incidents.find((inc) =>
+          createdSet.has(inc.id),
+        );
+        const latestSnap =
+          nextCortex.timelineSnapshots[nextCortex.timelineSnapshots.length - 1];
+        if (latestSnap && primaryCreated) {
+          const extraMarker: TimelineMarkerCategory =
+            primaryCreated.key.startsWith('memory_leak:') ||
+            primaryCreated.key.startsWith('ram:')
+              ? 'memory_leak'
+              : 'cpu_spike';
+          const taggedSnap = {
+            ...latestSnap,
+            incidentCode: primaryCreated.incidentCode,
+            cause: primaryCreated.title,
+            markers: latestSnap.markers.includes(extraMarker)
+              ? latestSnap.markers
+              : [...latestSnap.markers, extraMarker],
+          };
+          nextCortex = {
+            ...nextCortex,
+            timelineSnapshots: [
+              ...nextCortex.timelineSnapshots.slice(0, -1),
+              taggedSnap,
+            ],
+            incidents: nextCortex.incidents.map((inc) =>
+              createdSet.has(inc.id) ? { ...inc, frameId: taggedSnap.id } : inc,
+            ),
+          };
+        }
+      }
+
+      if (captured) {
+        mirrorLatestSnapshotToArchive(nextCortex);
+      }
+
       return {
         tickSeed: nextSeed,
         cortex: nextCortex,
@@ -535,17 +590,39 @@ export const useCortexStore = create<CortexStoreState>((set, get) => ({
   resolveIncident: (incidentId) =>
     set((state) => {
       let nextCortex = state.cortex;
-      if (incidentId === 'inc-193') {
-        nextCortex = optimizeProcessById(nextCortex, 'vscode');
-      } else if (incidentId === 'inc-191') {
-        nextCortex = optimizeProcessById(nextCortex, 'chrome');
+      const targetBefore = nextCortex.incidents.find(
+        (inc) => inc.id === incidentId,
+      );
+      if (targetBefore && targetBefore.status === 'Monitoring') {
+        for (const exec of targetBefore.affectedProcesses) {
+          const execLower = exec.toLowerCase();
+          const matchedProc = nextCortex.processes.find(
+            (p) => !p.optimized && p.executable.toLowerCase() === execLower,
+          );
+          if (matchedProc) {
+            nextCortex = optimizeProcessById(nextCortex, matchedProc.id);
+            break;
+          }
+        }
       }
       const target = nextCortex.incidents.find((inc) => inc.id === incidentId);
+      const snapshotAdded =
+        nextCortex.timelineSnapshots.length !==
+        state.cortex.timelineSnapshots.length;
+      if (snapshotAdded) {
+        mirrorLatestSnapshotToArchive(nextCortex);
+      }
       return {
         cortex: {
           ...nextCortex,
           incidents: nextCortex.incidents.map((inc) =>
-            inc.id === incidentId ? { ...inc, status: 'Resolved' as const } : inc,
+            inc.id === incidentId
+              ? {
+                  ...inc,
+                  status: 'Resolved' as const,
+                  lastSeenIso: new Date().toISOString(),
+                }
+              : inc,
           ),
           activityLog: target
             ? [
@@ -560,6 +637,7 @@ export const useCortexStore = create<CortexStoreState>((set, get) => ({
               ].slice(0, 12)
             : nextCortex.activityLog,
         },
+        ...(snapshotAdded ? nextPlayheadOnAppend(state, nextCortex) : {}),
       };
     }),
 
