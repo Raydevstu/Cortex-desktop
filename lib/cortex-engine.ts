@@ -2100,6 +2100,39 @@ export function findIncidentFrameIndex(state: CortexState, incidentCode: string)
   return Math.max(0, state.timelineSnapshots.length - 1);
 }
 
+export function resolveDvrFrameIndex(
+  snapshots: TimelineSnapshot[],
+  frameId: string,
+  fallbackTimestampIso?: string | null,
+): number {
+  if (snapshots.length === 0) return 0;
+
+  const exactIdx = snapshots.findIndex((s) => s.id === frameId);
+  if (exactIdx >= 0) return exactIdx;
+
+  if (fallbackTimestampIso) {
+    const targetMs = Date.parse(fallbackTimestampIso);
+    if (Number.isFinite(targetMs)) {
+      let bestIdx = 0;
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < snapshots.length; i += 1) {
+        const snapMs = Date.parse(snapshots[i].timestampIso);
+        if (!Number.isFinite(snapMs)) continue;
+        const diff = Math.abs(snapMs - targetMs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      if (Number.isFinite(bestDiff)) {
+        return bestIdx;
+      }
+    }
+  }
+
+  return Math.max(0, snapshots.length - 1);
+}
+
 export function computeWhatChangedSummary(state: CortexState): WhatChangedSummary {
   const baseline = state.timelineSnapshots[0];
   const health = computeHealthBreakdown(state);

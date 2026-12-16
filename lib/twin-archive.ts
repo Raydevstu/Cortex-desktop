@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { TimelineSnapshot } from './cortex-types';
+import type { TwinArchiveStats } from './cortex-engine';
 import { pruneByRetention, type RetentionTier } from './twin-retention';
 
 export const DEFAULT_ARCHIVE_CAPACITY = 20_000;
@@ -8,12 +9,15 @@ const IDB_VERSION = 1;
 const IDB_STORE = 'snapshots';
 const IDB_TS_INDEX = 'by_ts';
 
+export type { TwinArchiveStats };
+
 export interface TwinArchive {
   append(s: TimelineSnapshot): Promise<void>;
   appendMany(s: TimelineSnapshot[]): Promise<void>;
   latestN(n: number): Promise<TimelineSnapshot[]>;
   range(fromIso: string, toIso: string): Promise<TimelineSnapshot[]>;
   count(): Promise<number>;
+  stats(): Promise<TwinArchiveStats>;
   prune(now: number, tiers: RetentionTier[]): Promise<number>;
 }
 
@@ -81,6 +85,16 @@ export class InMemoryTwinArchive implements TwinArchive {
 
   async count(): Promise<number> {
     return this.ordered.length;
+  }
+
+  async stats(): Promise<TwinArchiveStats> {
+    const count = this.ordered.length;
+    if (count === 0) return { count: 0 };
+    return {
+      count,
+      oldestIso: this.ordered[0].timestampIso,
+      newestIso: this.ordered[count - 1].timestampIso,
+    };
   }
 
   async prune(now: number, tiers: RetentionTier[]): Promise<number> {
@@ -216,6 +230,25 @@ export class IndexedDbTwinArchive implements TwinArchive {
       return this.fallback.count();
     }
     return db.count(IDB_STORE);
+  }
+
+  async stats(): Promise<TwinArchiveStats> {
+    const db = await this.getDb();
+    if (!db) {
+      return this.fallback.stats();
+    }
+    const count = await db.count(IDB_STORE);
+    if (count === 0) return { count: 0 };
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const idx = tx.store.index(IDB_TS_INDEX);
+    const oldestCursor = await idx.openCursor(null, 'next');
+    const newestCursor = await idx.openCursor(null, 'prev');
+    await tx.done;
+    return {
+      count,
+      oldestIso: oldestCursor?.value.timestampIso,
+      newestIso: newestCursor?.value.timestampIso,
+    };
   }
 
   async prune(now: number, tiers: RetentionTier[]): Promise<number> {

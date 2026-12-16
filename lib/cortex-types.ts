@@ -21,6 +21,8 @@ export type GoalMode = 'Balanced' | 'Gaming Mode' | 'Maximize Battery' | 'Deep F
 
 export type HudMode = 'Minimal' | 'Compact' | 'Detailed' | 'Streamer';
 
+export type DvrMode = 'LIVE' | 'PAUSED' | 'REPLAY' | 'BUFFERING';
+
 export interface TelemetryPoint {
   label: string;
   cpu: number;

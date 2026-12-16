@@ -74,6 +74,8 @@ export function CortexMissionControl() {
   const streaming = useCortexStore((s) => s.streaming);
 
   const hydrateFromStorage = useCortexStore((s) => s.hydrateFromStorage);
+  const hydrateTwinArchive = useCortexStore((s) => s.hydrateTwinArchive);
+  const pruneTwinArchive = useCortexStore((s) => s.pruneTwinArchive);
   const toggleStreaming = useCortexStore((s) => s.toggleStreaming);
   const tickTelemetry = useCortexStore((s) => s.tickTelemetry);
   const handleOptimizeAll = useCortexStore((s) => s.optimizeAll);
@@ -141,36 +143,51 @@ export function CortexMissionControl() {
     [recordRejectedAction],
   );
 
-  // Hydrate persisted state once on mount (v5 primary, one-time v4 migration)
+  // Hydrate persisted state once on mount (v5 primary, one-time v4 migration),
+  // reconstruct the DVR ring from TwinArchive (BUFFERING -> LIVE), and schedule hourly retention pruning
   useEffect(() => {
     let active = true;
+    let hourlyPruneTimer: number | null = null;
+
     queueMicrotask(() => {
       if (!active) return;
       try {
         const rawV5 = window.localStorage.getItem(STORAGE_KEY_V5);
         if (rawV5 !== null) {
           hydrateFromStorage(rawV5);
-          return;
-        }
-
-        const rawV4 = window.localStorage.getItem(LEGACY_STORAGE_KEY_V4);
-        hydrateFromStorage(rawV4);
-        if (rawV4 !== null) {
-          window.localStorage.removeItem(LEGACY_STORAGE_KEY_V4);
-          const migrated = parsePersistedState(rawV4);
-          if (migrated) {
-            skipNextPersistRef.current = true;
-            writeEnvelopeNow(migrated.state);
+        } else {
+          const rawV4 = window.localStorage.getItem(LEGACY_STORAGE_KEY_V4);
+          hydrateFromStorage(rawV4);
+          if (rawV4 !== null) {
+            window.localStorage.removeItem(LEGACY_STORAGE_KEY_V4);
+            const migrated = parsePersistedState(rawV4);
+            if (migrated) {
+              skipNextPersistRef.current = true;
+              writeEnvelopeNow(migrated.state);
+            }
           }
         }
       } catch {
         hydrateFromStorage(null);
       }
+
+      void hydrateTwinArchive().then(async () => {
+        if (!active) return;
+        await pruneTwinArchive();
+        if (!active) return;
+        hourlyPruneTimer = window.setInterval(() => {
+          void pruneTwinArchive();
+        }, 60 * 60 * 1000);
+      });
     });
+
     return () => {
       active = false;
+      if (hourlyPruneTimer !== null) {
+        window.clearInterval(hourlyPruneTimer);
+      }
     };
-  }, [hydrateFromStorage, writeEnvelopeNow]);
+  }, [hydrateFromStorage, hydrateTwinArchive, pruneTwinArchive, writeEnvelopeNow]);
 
   // Trailing-debounced persistence (at most one write per 5s)
   useEffect(() => {

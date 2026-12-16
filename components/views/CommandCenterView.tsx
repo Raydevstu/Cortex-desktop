@@ -74,6 +74,7 @@ export function CommandCenterView({
   onInvestigate,
 }: CommandCenterViewProps) {
   const setDvrFrame = useCortexStore((s) => s.setDvrFrame);
+  const archiveStats = useCortexStore((s) => s.archiveStats);
 
   const health = computeHealthBreakdown(state);
   const ramPct = computeRamPct(state.metrics);
@@ -84,7 +85,7 @@ export function CommandCenterView({
   const diskForecast = computePredictedDiskDays(state);
   const whatChanged = computeWhatChangedSummary(state);
   const rootCauseReport = computeRootCauseInsightReport(state);
-  const twinStatus = computeDigitalTwinStatus(state, streaming);
+  const twinStatus = computeDigitalTwinStatus(state, streaming, archiveStats);
 
   const highImpactProcs = state.processes.filter(
     (p) => !p.optimized && (p.impact === 'High' || p.isLeakSuspected),

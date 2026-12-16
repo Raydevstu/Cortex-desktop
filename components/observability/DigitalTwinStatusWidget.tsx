@@ -11,9 +11,18 @@ export function DigitalTwinStatusWidget({ status }: DigitalTwinStatusWidgetProps
   const rows = [
     {
       label: 'Snapshot Count',
-      value: `${status.snapshotCount} / ${status.maxRingCapacity} frames`,
+      value: `${status.snapshotCount} / ${status.maxRingCapacity} ring`,
       tone: 'text-white',
     },
+    ...(status.archiveCount !== undefined
+      ? [
+          {
+            label: 'Archived History',
+            value: `${status.archiveCount} frames`,
+            tone: 'text-slate-200',
+          },
+        ]
+      : []),
     {
       label: 'Retention Period',
       value: status.retentionPeriod,

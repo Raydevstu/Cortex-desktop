@@ -111,7 +111,18 @@ test('InMemoryTwinArchive enforces oldest-first capacity cap and prunes via rete
 
 test('createTwinArchive returns a functional archive in non-browser runtime', async () => {
   const archive = createTwinArchive();
-  const snap = makeSnapshot('bun-check', Date.UTC(2026, 11, 16, 12, 0, 0));
-  await archive.append(snap);
-  assert.equal(await archive.count(), 1);
+  assert.deepEqual(await archive.stats(), { count: 0 });
+
+  const t1 = Date.UTC(2026, 11, 16, 12, 0, 0);
+  const t2 = Date.UTC(2026, 11, 16, 12, 5, 0);
+  await archive.append(makeSnapshot('bun-check-1', t1));
+  await archive.append(makeSnapshot('bun-check-2', t2));
+
+  assert.equal(await archive.count(), 2);
+  assert.deepEqual(await archive.stats(), {
+    count: 2,
+    oldestIso: new Date(t1).toISOString(),
+    newestIso: new Date(t2).toISOString(),
+  });
 });
+

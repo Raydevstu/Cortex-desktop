@@ -25,12 +25,18 @@ import {
   optimizeAllBottlenecks,
   optimizeProcessById,
   organizeDesktopWorkspace,
+  resolveDvrFrameIndex,
   tickLiveTelemetry,
   toggleStartupApp,
   triggerAutomationRule,
   updateProcessChildNode,
 } from './cortex-engine';
-import { useCortexStore } from '../stores/cortexStore';
+import {
+  deriveDvrMode,
+  selectDvrFrameIndex,
+  useCortexStore,
+} from '../stores/cortexStore';
+import { InMemoryTwinArchive } from './twin-archive';
 
 test('initial state computes health score, reclaimable storage, and boot delay', () => {
   const state = createInitialCortexState();
@@ -172,33 +178,50 @@ test('DVR production model derives incident windows, chart series, and marker fi
 test('Zustand DVR store scrubs, plays, filters markers, and replays new snapshots', () => {
   useCortexStore.getState().resetBaseline();
   let store = useCortexStore.getState();
-  assert.equal(store.dvrFrameIndex, 1);
+  assert.equal(store.dvrMode, 'LIVE');
+  assert.equal(selectDvrFrameIndex(store), store.cortex.timelineSnapshots.length - 1);
   assert.equal(store.dvrPlaying, false);
 
   store.setDvrMarkerFilter('app_launch');
   store = useCortexStore.getState();
-  assert.equal(store.dvrFrameIndex, 0);
+  assert.equal(store.dvrMode, 'PAUSED');
+  assert.equal(selectDvrFrameIndex(store), 0);
+  assert.equal(store.dvrFrameId, store.cortex.timelineSnapshots[0].id);
 
   store.jumpToNextMarker();
   store = useCortexStore.getState();
-  assert.equal(store.dvrFrameIndex, 3);
+  assert.equal(store.dvrMode, 'PAUSED');
+  assert.equal(selectDvrFrameIndex(store), 3);
 
   store.setDvrMarkerFilter('all');
   store.toggleDvrPlay();
   store.advancePlaybackFrame();
   store = useCortexStore.getState();
+  assert.equal(store.dvrMode, 'REPLAY');
   assert.equal(store.dvrPlaying, true);
-  assert.equal(store.dvrFrameIndex, 4);
+  assert.equal(selectDvrFrameIndex(store), 4);
+  const replayedFrameId = store.dvrFrameId;
 
+  // Appending a snapshot during REPLAY must NOT move the selected frame
   const beforeSnaps = store.cortex.timelineSnapshots.length;
   store.optimizeProcess('chrome');
   store = useCortexStore.getState();
   assert.equal(store.cortex.timelineSnapshots.length, beforeSnaps + 1);
-  assert.equal(store.dvrFrameIndex, beforeSnaps);
+  assert.equal(store.dvrMode, 'REPLAY');
+  assert.equal(store.dvrFrameId, replayedFrameId);
+  assert.equal(selectDvrFrameIndex(store), 4);
 
+  // Returning to LIVE follows newly appended snapshots
+  store.jumpToLive();
+  store = useCortexStore.getState();
+  assert.equal(store.dvrMode, 'LIVE');
   store.applyGoal('Gaming Mode');
   store = useCortexStore.getState();
   assert.equal(store.cortex.timelineSnapshots.length, beforeSnaps + 2);
+  assert.equal(
+    store.dvrFrameId,
+    store.cortex.timelineSnapshots[store.cortex.timelineSnapshots.length - 1].id,
+  );
 
   const ids = store.cortex.timelineSnapshots.map((s) => s.id);
   const labels = store.cortex.timelineSnapshots.map((s) => s.timeLabel);
@@ -319,6 +342,122 @@ test('SSR_SEED_ANCHOR_MS with pinned locale/timeZone produces deterministic outp
       Date.parse('2026-01-01T00:00:00.000Z'),
   );
 });
+
+test('deriveDvrMode derives all 4 modes accurately', () => {
+  assert.equal(
+    deriveDvrMode({ buffering: true, streaming: true, dvrPlaying: false, scrubbing: false }),
+    'BUFFERING',
+  );
+  assert.equal(
+    deriveDvrMode({ buffering: true, streaming: false, dvrPlaying: true, scrubbing: true }),
+    'BUFFERING',
+  );
+  assert.equal(
+    deriveDvrMode({ buffering: false, streaming: true, dvrPlaying: true, scrubbing: true }),
+    'REPLAY',
+  );
+  assert.equal(
+    deriveDvrMode({ buffering: false, streaming: true, dvrPlaying: false, scrubbing: true }),
+    'PAUSED',
+  );
+  assert.equal(
+    deriveDvrMode({ buffering: false, streaming: false, dvrPlaying: false, scrubbing: false }),
+    'PAUSED',
+  );
+  assert.equal(
+    deriveDvrMode({ buffering: false, streaming: true, dvrPlaying: false, scrubbing: false }),
+    'LIVE',
+  );
+});
+
+test('resolveDvrFrameIndex resolves by id and falls back to nearest timestamp when ring shifts', () => {
+  const base = createInitialCortexState(Date.UTC(2026, 11, 16, 18, 0, 0));
+  const full = base.timelineSnapshots;
+  assert.equal(resolveDvrFrameIndex(full, 'tl-4', full[3].timestampIso), 3);
+
+  // Simulate ring shift where tl-1 and tl-2 were evicted while playhead tracked tl-1's timestamp
+  const shifted = full.slice(2);
+  const fallbackToOldest = resolveDvrFrameIndex(
+    shifted,
+    'tl-1',
+    full[0].timestampIso,
+  );
+  assert.equal(fallbackToOldest, 0);
+
+  // Missing id whose timestamp sits right next to tl-6 (index 3 in shifted)
+  const nearTl6Iso = new Date(Date.parse(full[5].timestampIso) + 60_000).toISOString();
+  assert.equal(resolveDvrFrameIndex(shifted, 'evicted-mid', nearTl6Iso), 3);
+});
+
+test('hydrateTwinArchive transitions BUFFERING -> LIVE, reconstructs latest 60 frames, and pruneTwinArchive logs removed count', async () => {
+  useCortexStore.getState().resetBaseline();
+  const baseNow = Date.UTC(2026, 11, 16, 18, 0, 0);
+  const archive = new InMemoryTwinArchive();
+  const seed = createInitialCortexState(baseNow).timelineSnapshots[0];
+
+  // Seed 75 historical frames + 1 expired (>365d) frame
+  const DAY = 24 * 60 * 60 * 1000;
+  const frames = [];
+  for (let i = 0; i < 75; i += 1) {
+    const ts = baseNow - (75 - i) * 30_000;
+    frames.push({
+      ...seed,
+      id: `arch-${i}`,
+      timestampIso: new Date(ts).toISOString(),
+      timeLabel: `T+${i}`,
+    });
+  }
+  frames.push({
+    ...seed,
+    id: 'arch-expired',
+    timestampIso: new Date(baseNow - 400 * DAY).toISOString(),
+    timeLabel: 'Expired',
+  });
+  await archive.appendMany(frames);
+
+  const observedModes: string[] = [];
+  const unsub = useCortexStore.subscribe((s) => {
+    if (observedModes[observedModes.length - 1] !== s.dvrMode) {
+      observedModes.push(s.dvrMode);
+    }
+  });
+
+  try {
+    await useCortexStore.getState().hydrateTwinArchive(archive);
+  } finally {
+    unsub();
+  }
+
+  assert.ok(observedModes.includes('BUFFERING'));
+  assert.equal(observedModes[observedModes.length - 1], 'LIVE');
+
+  let store = useCortexStore.getState();
+  assert.equal(store.dvrMode, 'LIVE');
+  assert.equal(store.cortex.timelineSnapshots.length, LIVE_TWIN_RING_CAPACITY);
+  assert.equal(store.cortex.timelineSnapshots[0].id, 'arch-15');
+  assert.equal(
+    store.cortex.timelineSnapshots[LIVE_TWIN_RING_CAPACITY - 1].id,
+    'arch-74',
+  );
+  assert.equal(store.dvrFrameId, 'arch-74');
+  assert.equal(store.archiveStats.count, 76);
+
+  const statusBeforePrune = computeDigitalTwinStatus(
+    store.cortex,
+    store.streaming,
+    store.archiveStats,
+  );
+  assert.equal(statusBeforePrune.archiveCount, 76);
+  assert.match(statusBeforePrune.retentionPeriod, /60 ring · 76 archived$/);
+
+  const removed = await useCortexStore.getState().pruneTwinArchive(archive, baseNow);
+  assert.equal(removed, 1);
+
+  store = useCortexStore.getState();
+  assert.equal(store.archiveStats.count, 75);
+  assert.ok(store.cortex.activityLog[0].outcome.includes('Removed 1 frame'));
+});
+
 
 
 

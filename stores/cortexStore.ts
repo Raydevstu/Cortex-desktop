@@ -2,12 +2,15 @@ import { create } from 'zustand';
 import type {
   AutomationRule,
   CortexState,
+  DvrMode,
   GoalMode,
   SystemDecisionItem,
   TimelineMarkerCategory,
 } from '@/lib/cortex-types';
 import {
+  LIVE_TWIN_RING_CAPACITY,
   SSR_SEED_ANCHOR_MS,
+  type TwinArchiveStats,
   applyGoalMode,
   captureTwinSnapshot,
   cleanSelectedStorage,
@@ -17,6 +20,7 @@ import {
   optimizeAllBottlenecks,
   optimizeProcessById,
   organizeDesktopWorkspace,
+  resolveDvrFrameIndex,
   toggleStartupApp,
   triggerAutomationRule,
   updateProcessChildNode,
@@ -25,18 +29,42 @@ import { activeTelemetrySource } from '@/lib/telemetry-source';
 import { parsePersistedState } from '@/lib/persistence';
 import {
   DEFAULT_CAPTURE_INTERVAL_MS,
+  DEFAULT_RETENTION_TIERS,
   captureDue,
 } from '@/lib/twin-retention';
-import { createTwinArchive } from '@/lib/twin-archive';
+import { createTwinArchive, type TwinArchive } from '@/lib/twin-archive';
 
 export const twinArchive = createTwinArchive();
 
-function mirrorLatestSnapshotToArchive(state: CortexState): void {
+export interface DvrModeInputs {
+  buffering: boolean;
+  streaming: boolean;
+  dvrPlaying: boolean;
+  scrubbing: boolean;
+}
+
+export function deriveDvrMode(input: DvrModeInputs): DvrMode {
+  if (input.buffering) return 'BUFFERING';
+  if (input.dvrPlaying) return 'REPLAY';
+  if (!input.streaming || input.scrubbing) return 'PAUSED';
+  return 'LIVE';
+}
+
+function mirrorLatestSnapshotToArchive(
+  state: CortexState,
+  archive: TwinArchive = twinArchive,
+): void {
   const latest = state.timelineSnapshots[state.timelineSnapshots.length - 1];
   if (!latest) return;
-  void twinArchive.append(latest).catch(() => {
-    // Fire-and-forget archive mirroring; never block live ticks or actions
-  });
+  void archive
+    .append(latest)
+    .then(() => archive.stats())
+    .then((stats) => {
+      useCortexStore.setState({ archiveStats: stats });
+    })
+    .catch(() => {
+      // Fire-and-forget archive mirroring; never block live ticks or actions
+    });
 }
 
 export type DvrMarkerFilter = TimelineMarkerCategory | 'all' | 'incident';
@@ -48,9 +76,14 @@ export interface CortexStoreState {
   hydrated: boolean;
   streaming: boolean;
   tickSeed: number;
+  archiveStats: TwinArchiveStats;
 
-  // Digital Twin DVR Playback Controller
-  dvrFrameIndex: number;
+  // Digital Twin DVR Playback Controller (ID-keyed & derived mode)
+  dvrMode: DvrMode;
+  dvrBuffering: boolean;
+  dvrScrubbing: boolean;
+  dvrFrameId: string;
+  dvrFrameTimestampIso: string | null;
   dvrPlaying: boolean;
   dvrSpeed: DvrPlaybackSpeed;
   dvrMarkerFilter: DvrMarkerFilter;
@@ -59,6 +92,8 @@ export interface CortexStoreState {
 
   // Lifecycle & Engine Actions
   hydrateFromStorage: (rawJson: string | null) => void;
+  hydrateTwinArchive: (archive?: TwinArchive) => Promise<void>;
+  pruneTwinArchive: (archive?: TwinArchive, now?: number) => Promise<number>;
   toggleStreaming: () => void;
   tickTelemetry: () => void;
   optimizeAll: () => void;
@@ -83,12 +118,13 @@ export interface CortexStoreState {
   recordRejectedAction: (reason: string) => void;
   resetBaseline: () => void;
 
-  // DVR Actions
-  setDvrFrame: (index: number) => void;
+  // DVR Actions (ID-keyed)
+  setDvrFrame: (frameIdOrIndex: string | number) => void;
   stepDvrFrame: (delta: number) => void;
   advancePlaybackFrame: () => void;
   toggleDvrPlay: () => void;
   setDvrPlaying: (playing: boolean) => void;
+  jumpToLive: () => void;
   setDvrSpeed: (speed: DvrPlaybackSpeed) => void;
   setDvrMarkerFilter: (filter: DvrMarkerFilter) => void;
   jumpToNextMarker: () => void;
@@ -96,21 +132,87 @@ export interface CortexStoreState {
   toggleDvrSeries: (key: DvrSeriesKey) => void;
 }
 
-function clampFrame(index: number, count: number): number {
-  if (count <= 0) return 0;
-  return Math.max(0, Math.min(count - 1, index));
+export const selectDvrMode = (state: CortexStoreState): DvrMode => state.dvrMode;
+
+export const selectDvrFrameIndex = (state: CortexStoreState): number =>
+  resolveDvrFrameIndex(
+    state.cortex.timelineSnapshots,
+    state.dvrFrameId,
+    state.dvrFrameTimestampIso,
+  );
+
+export const selectIsStreaming = (state: CortexStoreState): boolean =>
+  state.streaming;
+
+export const selectIsDvrPlaying = (state: CortexStoreState): boolean =>
+  state.dvrMode === 'REPLAY';
+
+function resolveTargetSnapshot(
+  state: CortexStoreState,
+  frameIdOrIndex: string | number,
+) {
+  const snapshots = state.cortex.timelineSnapshots;
+  if (snapshots.length === 0) return null;
+
+  if (typeof frameIdOrIndex === 'string') {
+    const exact = snapshots.find((s) => s.id === frameIdOrIndex);
+    if (exact) return exact;
+    const fallbackIdx = resolveDvrFrameIndex(
+      snapshots,
+      frameIdOrIndex,
+      state.dvrFrameTimestampIso,
+    );
+    return snapshots[fallbackIdx] ?? snapshots[snapshots.length - 1];
+  }
+
+  const clampedIdx = Math.max(
+    0,
+    Math.min(snapshots.length - 1, Math.round(frameIdOrIndex)),
+  );
+  return snapshots[clampedIdx] ?? null;
 }
 
-export const useCortexStore = create<CortexStoreState>((set) => ({
-  cortex: createInitialCortexState(SSR_SEED_ANCHOR_MS, {
-    locale: 'en-US',
-    timeZone: 'UTC',
-  }),
+function nextPlayheadOnAppend(
+  state: CortexStoreState,
+  nextCortex: CortexState,
+): Pick<CortexStoreState, 'dvrFrameId' | 'dvrFrameTimestampIso'> {
+  if (state.dvrMode === 'LIVE') {
+    const latest =
+      nextCortex.timelineSnapshots[nextCortex.timelineSnapshots.length - 1];
+    if (latest) {
+      return {
+        dvrFrameId: latest.id,
+        dvrFrameTimestampIso: latest.timestampIso,
+      };
+    }
+  }
+  return {
+    dvrFrameId: state.dvrFrameId,
+    dvrFrameTimestampIso: state.dvrFrameTimestampIso,
+  };
+}
+
+const initialSsrCortex = createInitialCortexState(SSR_SEED_ANCHOR_MS, {
+  locale: 'en-US',
+  timeZone: 'UTC',
+});
+const initialSsrLatest =
+  initialSsrCortex.timelineSnapshots[
+    initialSsrCortex.timelineSnapshots.length - 1
+  ];
+
+export const useCortexStore = create<CortexStoreState>((set, get) => ({
+  cortex: initialSsrCortex,
   hydrated: false,
   streaming: true,
   tickSeed: 1,
+  archiveStats: { count: 0 },
 
-  dvrFrameIndex: 1,
+  dvrMode: 'BUFFERING',
+  dvrBuffering: true,
+  dvrScrubbing: false,
+  dvrFrameId: initialSsrLatest?.id ?? 'tl-8',
+  dvrFrameTimestampIso: initialSsrLatest?.timestampIso ?? null,
   dvrPlaying: false,
   dvrSpeed: 1,
   dvrMarkerFilter: 'all',
@@ -125,34 +227,169 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
   hydrateFromStorage: (rawJson) =>
     set((state) => {
       const envelope = parsePersistedState(rawJson);
-      if (!envelope) {
-        const fresh = createInitialCortexState(Date.now());
-        return {
-          cortex: fresh,
-          hydrated: true,
-          dvrFrameIndex: clampFrame(
-            state.dvrFrameIndex,
-            fresh.timelineSnapshots.length,
-          ),
-        };
-      }
+      const nextCortex = envelope
+        ? envelope.state
+        : createInitialCortexState(Date.now());
+      const snapshots = nextCortex.timelineSnapshots;
+      const targetIdx = state.dvrScrubbing
+        ? resolveDvrFrameIndex(
+            snapshots,
+            state.dvrFrameId,
+            state.dvrFrameTimestampIso,
+          )
+        : Math.max(0, snapshots.length - 1);
+      const targetSnap = snapshots[targetIdx];
+
       return {
-        cortex: envelope.state,
+        cortex: nextCortex,
         hydrated: true,
-        dvrFrameIndex: clampFrame(
-          state.dvrFrameIndex,
-          envelope.state.timelineSnapshots.length,
-        ),
+        dvrFrameId: targetSnap?.id ?? state.dvrFrameId,
+        dvrFrameTimestampIso:
+          targetSnap?.timestampIso ?? state.dvrFrameTimestampIso,
       };
     }),
 
-  toggleStreaming: () => set((state) => ({ streaming: !state.streaming })),
+  hydrateTwinArchive: async (archive = twinArchive) => {
+    set((state) => {
+      const dvrBuffering = true;
+      const dvrPlaying = false;
+      return {
+        dvrBuffering,
+        dvrPlaying,
+        dvrMode: deriveDvrMode({
+          buffering: dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying,
+          scrubbing: state.dvrScrubbing,
+        }),
+      };
+    });
+
+    try {
+      let archived = await archive.latestN(LIVE_TWIN_RING_CAPACITY);
+      const currentSnapshots = get().cortex.timelineSnapshots;
+      if (archived.length === 0 && currentSnapshots.length > 0) {
+        await archive.appendMany(currentSnapshots);
+        archived = await archive.latestN(LIVE_TWIN_RING_CAPACITY);
+      }
+
+      const stats = await archive.stats();
+      set((state) => {
+        const nextSnapshots =
+          archived.length > 0 ? archived : state.cortex.timelineSnapshots;
+        const latest = nextSnapshots[nextSnapshots.length - 1];
+        const latestTs = latest ? Date.parse(latest.timestampIso) : Number.NaN;
+        const nextLastCaptureTs = Number.isFinite(latestTs)
+          ? latestTs
+          : state.cortex.lastCaptureTs;
+
+        const dvrBuffering = false;
+        const dvrScrubbing = false;
+        const dvrPlaying = false;
+        const streaming = true;
+
+        return {
+          cortex: {
+            ...state.cortex,
+            timelineSnapshots: nextSnapshots,
+            lastCaptureTs: nextLastCaptureTs,
+          },
+          archiveStats: stats,
+          dvrBuffering,
+          dvrScrubbing,
+          dvrPlaying,
+          streaming,
+          dvrMode: deriveDvrMode({
+            buffering: dvrBuffering,
+            streaming,
+            dvrPlaying,
+            scrubbing: dvrScrubbing,
+          }),
+          dvrFrameId: latest?.id ?? state.dvrFrameId,
+          dvrFrameTimestampIso:
+            latest?.timestampIso ?? state.dvrFrameTimestampIso,
+        };
+      });
+    } catch {
+      const currentSnapshots = get().cortex.timelineSnapshots;
+      const latest = currentSnapshots[currentSnapshots.length - 1];
+      set((state) => ({
+        dvrBuffering: false,
+        dvrScrubbing: false,
+        dvrPlaying: false,
+        streaming: true,
+        dvrMode: deriveDvrMode({
+          buffering: false,
+          streaming: true,
+          dvrPlaying: false,
+          scrubbing: false,
+        }),
+        dvrFrameId: latest?.id ?? state.dvrFrameId,
+        dvrFrameTimestampIso:
+          latest?.timestampIso ?? state.dvrFrameTimestampIso,
+      }));
+    }
+  },
+
+  pruneTwinArchive: async (archive = twinArchive, now = Date.now()) => {
+    try {
+      const removed = await archive.prune(now, DEFAULT_RETENTION_TIERS);
+      const stats = await archive.stats();
+      set((state) => ({
+        archiveStats: stats,
+        cortex: {
+          ...state.cortex,
+          activityLog: [
+            {
+              id: `act-prune-${now}`,
+              timestamp: new Date(now).toLocaleTimeString([], { hour12: false }),
+              actor: 'Rule Engine' as const,
+              summary: 'Pruned Digital Twin archive retention tiers',
+              outcome: `Removed ${removed} frame${removed === 1 ? '' : 's'} · ${stats.count} retained`,
+            },
+            ...state.cortex.activityLog,
+          ].slice(0, 12),
+        },
+      }));
+      return removed;
+    } catch {
+      return 0;
+    }
+  },
+
+  toggleStreaming: () =>
+    set((state) => {
+      const nextStreaming = !state.streaming;
+      const nextScrubbing = nextStreaming ? false : true;
+      const nextPlaying = false;
+      const snapshots = state.cortex.timelineSnapshots;
+      const latest = snapshots[snapshots.length - 1];
+
+      return {
+        streaming: nextStreaming,
+        dvrScrubbing: nextScrubbing,
+        dvrPlaying: nextPlaying,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: nextStreaming,
+          dvrPlaying: nextPlaying,
+          scrubbing: nextScrubbing,
+        }),
+        ...(nextStreaming && latest
+          ? {
+              dvrFrameId: latest.id,
+              dvrFrameTimestampIso: latest.timestampIso,
+            }
+          : {}),
+      };
+    }),
 
   tickTelemetry: () =>
     set((state) => {
       const nextSeed = state.tickSeed + 1;
       let nextCortex = activeTelemetrySource.tick(state.cortex, nextSeed);
       const now = Date.now();
+      let captured = false;
       if (
         captureDue(
           nextCortex.lastCaptureTs,
@@ -162,10 +399,12 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       ) {
         nextCortex = captureTwinSnapshot(nextCortex, now);
         mirrorLatestSnapshotToArchive(nextCortex);
+        captured = true;
       }
       return {
         tickSeed: nextSeed,
         cortex: nextCortex,
+        ...(captured ? nextPlayheadOnAppend(state, nextCortex) : {}),
       };
     }),
 
@@ -175,7 +414,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
-        dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
+        ...nextPlayheadOnAppend(state, next),
       };
     }),
 
@@ -185,7 +424,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
-        dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
+        ...nextPlayheadOnAppend(state, next),
       };
     }),
 
@@ -195,7 +434,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
       mirrorLatestSnapshotToArchive(next);
       return {
         cortex: next,
-        dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
+        ...nextPlayheadOnAppend(state, next),
       };
     }),
 
@@ -287,7 +526,7 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
         mirrorLatestSnapshotToArchive(next);
         return {
           cortex: next,
-          dvrFrameIndex: Math.max(0, next.timelineSnapshots.length - 1),
+          ...nextPlayheadOnAppend(state, next),
         };
       }
       return state;
@@ -342,69 +581,222 @@ export const useCortexStore = create<CortexStoreState>((set) => ({
     })),
 
   resetBaseline: () =>
-    set({
-      cortex: createInitialCortexState(),
-      dvrFrameIndex: 1,
-      dvrPlaying: false,
-      dvrMarkerFilter: 'all',
-    }),
-
-  setDvrFrame: (index) =>
-    set((state) => ({
-      dvrPlaying: false,
-      dvrFrameIndex: clampFrame(index, state.cortex.timelineSnapshots.length),
-    })),
-
-  stepDvrFrame: (delta) =>
-    set((state) => ({
-      dvrPlaying: false,
-      dvrFrameIndex: clampFrame(
-        state.dvrFrameIndex + delta,
-        state.cortex.timelineSnapshots.length,
-      ),
-    })),
-
-  advancePlaybackFrame: () =>
-    set((state) => {
-      const len = state.cortex.timelineSnapshots.length;
-      if (len === 0) return { dvrPlaying: false };
+    set(() => {
+      const fresh = createInitialCortexState();
+      const latest = fresh.timelineSnapshots[fresh.timelineSnapshots.length - 1];
       return {
-        dvrFrameIndex: state.dvrFrameIndex >= len - 1 ? 0 : state.dvrFrameIndex + 1,
+        cortex: fresh,
+        streaming: true,
+        dvrBuffering: false,
+        dvrScrubbing: false,
+        dvrPlaying: false,
+        dvrMode: 'LIVE',
+        dvrFrameId: latest?.id ?? 'tl-8',
+        dvrFrameTimestampIso: latest?.timestampIso ?? null,
+        dvrMarkerFilter: 'all',
       };
     }),
 
-  toggleDvrPlay: () => set((state) => ({ dvrPlaying: !state.dvrPlaying })),
+  setDvrFrame: (frameIdOrIndex) =>
+    set((state) => {
+      const target = resolveTargetSnapshot(state, frameIdOrIndex);
+      if (!target) return state;
+      const dvrPlaying = false;
+      const dvrScrubbing = true;
+      return {
+        dvrPlaying,
+        dvrScrubbing,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying,
+          scrubbing: dvrScrubbing,
+        }),
+        dvrFrameId: target.id,
+        dvrFrameTimestampIso: target.timestampIso,
+      };
+    }),
 
-  setDvrPlaying: (playing) => set({ dvrPlaying: playing }),
+  stepDvrFrame: (delta) =>
+    set((state) => {
+      const snapshots = state.cortex.timelineSnapshots;
+      if (snapshots.length === 0) return state;
+      const currentIdx = resolveDvrFrameIndex(
+        snapshots,
+        state.dvrFrameId,
+        state.dvrFrameTimestampIso,
+      );
+      const nextIdx = Math.max(
+        0,
+        Math.min(snapshots.length - 1, currentIdx + delta),
+      );
+      const target = snapshots[nextIdx];
+      const dvrPlaying = false;
+      const dvrScrubbing = true;
+      return {
+        dvrPlaying,
+        dvrScrubbing,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying,
+          scrubbing: dvrScrubbing,
+        }),
+        dvrFrameId: target.id,
+        dvrFrameTimestampIso: target.timestampIso,
+      };
+    }),
+
+  advancePlaybackFrame: () =>
+    set((state) => {
+      const snapshots = state.cortex.timelineSnapshots;
+      if (snapshots.length === 0) {
+        return {
+          dvrPlaying: false,
+          dvrMode: deriveDvrMode({
+            buffering: state.dvrBuffering,
+            streaming: state.streaming,
+            dvrPlaying: false,
+            scrubbing: state.dvrScrubbing,
+          }),
+        };
+      }
+      const currentIdx = resolveDvrFrameIndex(
+        snapshots,
+        state.dvrFrameId,
+        state.dvrFrameTimestampIso,
+      );
+      const nextIdx = currentIdx >= snapshots.length - 1 ? 0 : currentIdx + 1;
+      const target = snapshots[nextIdx];
+      return {
+        dvrFrameId: target.id,
+        dvrFrameTimestampIso: target.timestampIso,
+      };
+    }),
+
+  toggleDvrPlay: () =>
+    set((state) => {
+      const nextPlaying = !state.dvrPlaying;
+      const nextScrubbing = true;
+      return {
+        dvrPlaying: nextPlaying,
+        dvrScrubbing: nextScrubbing,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying: nextPlaying,
+          scrubbing: nextScrubbing,
+        }),
+      };
+    }),
+
+  setDvrPlaying: (playing) =>
+    set((state) => ({
+      dvrPlaying: playing,
+      dvrScrubbing: playing ? true : state.dvrScrubbing,
+      dvrMode: deriveDvrMode({
+        buffering: state.dvrBuffering,
+        streaming: state.streaming,
+        dvrPlaying: playing,
+        scrubbing: playing ? true : state.dvrScrubbing,
+      }),
+    })),
+
+  jumpToLive: () =>
+    set((state) => {
+      const snapshots = state.cortex.timelineSnapshots;
+      const latest = snapshots[snapshots.length - 1];
+      const dvrBuffering = false;
+      const dvrScrubbing = false;
+      const dvrPlaying = false;
+      const streaming = true;
+      return {
+        dvrBuffering,
+        dvrScrubbing,
+        dvrPlaying,
+        streaming,
+        dvrMode: deriveDvrMode({
+          buffering: dvrBuffering,
+          streaming,
+          dvrPlaying,
+          scrubbing: dvrScrubbing,
+        }),
+        ...(latest
+          ? {
+              dvrFrameId: latest.id,
+              dvrFrameTimestampIso: latest.timestampIso,
+            }
+          : {}),
+      };
+    }),
 
   setDvrSpeed: (speed) => set({ dvrSpeed: speed }),
 
   setDvrMarkerFilter: (filter) =>
     set((state) => {
-      const matching = filterSnapshotsByMarker(state.cortex.timelineSnapshots, filter);
-      const nextFrame =
-        matching.length > 0 && !matching.includes(state.dvrFrameIndex)
+      const snapshots = state.cortex.timelineSnapshots;
+      const matching = filterSnapshotsByMarker(snapshots, filter);
+      const currentIdx = resolveDvrFrameIndex(
+        snapshots,
+        state.dvrFrameId,
+        state.dvrFrameTimestampIso,
+      );
+      const nextIdx =
+        matching.length > 0 && !matching.includes(currentIdx)
           ? matching[0]
-          : state.dvrFrameIndex;
+          : currentIdx;
+      const target = snapshots[nextIdx];
+      const dvrPlaying = false;
+      const dvrScrubbing = true;
       return {
         dvrMarkerFilter: filter,
-        dvrPlaying: false,
-        dvrFrameIndex: nextFrame,
+        dvrPlaying,
+        dvrScrubbing,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying,
+          scrubbing: dvrScrubbing,
+        }),
+        ...(target
+          ? {
+              dvrFrameId: target.id,
+              dvrFrameTimestampIso: target.timestampIso,
+            }
+          : {}),
       };
     }),
 
   jumpToNextMarker: () =>
     set((state) => {
+      const snapshots = state.cortex.timelineSnapshots;
       const matching = filterSnapshotsByMarker(
-        state.cortex.timelineSnapshots,
+        snapshots,
         state.dvrMarkerFilter,
       );
       if (matching.length === 0) return state;
+      const currentIdx = resolveDvrFrameIndex(
+        snapshots,
+        state.dvrFrameId,
+        state.dvrFrameTimestampIso,
+      );
       const nextMatch =
-        matching.find((idx) => idx > state.dvrFrameIndex) ?? matching[0];
+        matching.find((idx) => idx > currentIdx) ?? matching[0];
+      const target = snapshots[nextMatch];
+      if (!target) return state;
+      const dvrPlaying = false;
+      const dvrScrubbing = true;
       return {
-        dvrPlaying: false,
-        dvrFrameIndex: nextMatch,
+        dvrPlaying,
+        dvrScrubbing,
+        dvrMode: deriveDvrMode({
+          buffering: state.dvrBuffering,
+          streaming: state.streaming,
+          dvrPlaying,
+          scrubbing: dvrScrubbing,
+        }),
+        dvrFrameId: target.id,
+        dvrFrameTimestampIso: target.timestampIso,
       };
     }),
 

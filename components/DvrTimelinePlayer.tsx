@@ -42,6 +42,7 @@ import {
   compareTwinSnapshots,
   deriveDvrIncidentWindows,
   filterSnapshotsByMarker,
+  resolveDvrFrameIndex,
   type DvrChartPoint,
 } from '@/lib/cortex-engine';
 import {
@@ -143,7 +144,9 @@ export function DvrTimelinePlayer({
   onExpandFullDvr,
 }: DvrTimelinePlayerProps = {}) {
   const cortex = useCortexStore((s) => s.cortex);
-  const dvrFrameIndex = useCortexStore((s) => s.dvrFrameIndex);
+  const dvrMode = useCortexStore((s) => s.dvrMode);
+  const dvrFrameId = useCortexStore((s) => s.dvrFrameId);
+  const dvrFrameTimestampIso = useCortexStore((s) => s.dvrFrameTimestampIso);
   const dvrPlaying = useCortexStore((s) => s.dvrPlaying);
   const dvrSpeed = useCortexStore((s) => s.dvrSpeed);
   const dvrMarkerFilter = useCortexStore((s) => s.dvrMarkerFilter);
@@ -154,6 +157,7 @@ export function DvrTimelinePlayer({
   const stepDvrFrame = useCortexStore((s) => s.stepDvrFrame);
   const advancePlaybackFrame = useCortexStore((s) => s.advancePlaybackFrame);
   const toggleDvrPlay = useCortexStore((s) => s.toggleDvrPlay);
+  const jumpToLive = useCortexStore((s) => s.jumpToLive);
   const setDvrSpeed = useCortexStore((s) => s.setDvrSpeed);
   const setDvrMarkerFilter = useCortexStore((s) => s.setDvrMarkerFilter);
   const jumpToNextMarker = useCortexStore((s) => s.jumpToNextMarker);
@@ -162,7 +166,11 @@ export function DvrTimelinePlayer({
   const resolveIncident = useCortexStore((s) => s.resolveIncident);
 
   const snapshots: TimelineSnapshot[] = cortex.timelineSnapshots;
-  const clampedIdx = Math.min(dvrFrameIndex, Math.max(0, snapshots.length - 1));
+  const clampedIdx = resolveDvrFrameIndex(
+    snapshots,
+    dvrFrameId,
+    dvrFrameTimestampIso,
+  );
   const activeSnapshot = snapshots[clampedIdx];
   const previousSnapshot = clampedIdx > 0 ? snapshots[clampedIdx - 1] : snapshots[0];
   const twinDelta =
@@ -221,6 +229,20 @@ export function DvrTimelinePlayer({
               <h2 className="text-lg font-display font-semibold text-white">
                 Resource Timeline · Digital Twin DVR
               </h2>
+              <span
+                data-testid="dvr-mode-chip"
+                className={`px-2 py-0.5 rounded-md border font-mono text-[11px] font-semibold tracking-wider uppercase whitespace-nowrap ${
+                  dvrMode === 'LIVE'
+                    ? 'bg-[#00E676]/15 border-[#00E676]/40 text-[#00E676]'
+                    : dvrMode === 'REPLAY'
+                      ? 'bg-[#4F8CFF]/15 border-[#4F8CFF]/40 text-[#4F8CFF]'
+                      : dvrMode === 'BUFFERING'
+                        ? 'bg-[#818CF8]/15 border-[#818CF8]/40 text-[#818CF8]'
+                        : 'bg-[#FFB74D]/15 border-[#FFB74D]/40 text-[#FFB74D]'
+                }`}
+              >
+                {dvrMode}
+              </span>
               <span className="font-mono tabular-nums text-xs text-slate-400">
                 Frame {clampedIdx + 1}/{snapshots.length} · {activeSnapshot.timeLabel}
               </span>
@@ -278,8 +300,8 @@ export function DvrTimelinePlayer({
 
           <button
             type="button"
-            onClick={() => setDvrFrame(snapshots.length - 1)}
-            disabled={clampedIdx >= snapshots.length - 1}
+            onClick={jumpToLive}
+            disabled={dvrMode === 'LIVE' && clampedIdx >= snapshots.length - 1}
             aria-label="Jump to latest Digital Twin frame"
             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-300 bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
@@ -412,7 +434,8 @@ export function DvrTimelinePlayer({
               onClick={(chartState) => {
                 const rawIdx = chartState?.activeTooltipIndex;
                 if (typeof rawIdx === 'number' && !Number.isNaN(rawIdx)) {
-                  setDvrFrame(rawIdx);
+                  const target = snapshots[rawIdx];
+                  if (target) setDvrFrame(target.id);
                 }
               }}
             >
@@ -599,7 +622,10 @@ export function DvrTimelinePlayer({
             step={1}
             value={clampedIdx}
             aria-label="Replay Digital Twin timeline position"
-            onChange={(e) => setDvrFrame(Number(e.target.value))}
+            onChange={(e) => {
+              const target = snapshots[Number(e.target.value)];
+              if (target) setDvrFrame(target.id);
+            }}
             className="w-full accent-[#4F8CFF] cursor-pointer"
           />
 
@@ -610,7 +636,7 @@ export function DvrTimelinePlayer({
             }`}
           >
             {snapshots.map((snap, idx) => {
-              const isSelected = idx === clampedIdx;
+              const isSelected = snap.id === activeSnapshot.id;
               const isMatch = matchingIndices.has(idx);
               const primaryMarker = snap.markers[0];
               const meta = primaryMarker ? MARKER_META[primaryMarker] : null;
@@ -618,7 +644,7 @@ export function DvrTimelinePlayer({
                 <button
                   key={snap.id}
                   type="button"
-                  onClick={() => setDvrFrame(idx)}
+                  onClick={() => setDvrFrame(snap.id)}
                   aria-pressed={isSelected}
                   className={`px-2.5 py-2 rounded-lg border text-left transition-colors ${
                     isSelected
