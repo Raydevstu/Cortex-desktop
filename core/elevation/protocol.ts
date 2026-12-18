@@ -6,7 +6,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
  * The main app NEVER runs elevated. When a T3 action is needed, it launches
  * a dedicated helper process ONCE (UAC prompt on Windows / pkexec on Linux)
  * and talks to it over a local socket:
- *   - Windows: \\.\\pipe\\cortex-elev-<random>
+ *   - Windows: \\.\pipe\cortex-elev-<random>
  *   - Linux/macOS: $CORTEX_DATA_DIR/elevation/elev.sock
  *
  * Security model:

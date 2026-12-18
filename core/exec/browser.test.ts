@@ -17,7 +17,7 @@ import { executeAction, resetExecutorForTests } from './executor';
  * Environments without a Chromium build (CI runners that did not install
  * one) SKIP this suite honestly — test.skip stays visible in the run output
  * and is never reported as a pass. Install Chromium ('bunx playwright
- * install chromium') to execute the bridge for real.
+ * install chromium') to execute it.
  */
 
 /** Sync detection of a usable Chromium build (the manager launches lazily). */
@@ -51,7 +51,7 @@ const browserBridge = CHROMIUM_READY ? test : test.skip;
 if (!CHROMIUM_READY) {
   console.warn(
     '[browser.test] no Chromium build found — skipping the browser bridge suite honestly. ' +
-      "Run 'bunx playwright install chromium' to execute it for real.",
+      "Run 'bunx playwright install chromium' to execute it.",
   );
 }
 

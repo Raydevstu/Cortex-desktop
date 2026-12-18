@@ -19,7 +19,7 @@ import {
 /**
  * Elevated helper server (Sprint 3).
  *
- * Transport: named pipe on Windows (\\.\\pipe\\cortex-elev-<id>), Unix domain
+ * Transport: named pipe on Windows (\\.\pipe\cortex-elev-<id>), Unix domain
  * socket elsewhere (<dataDir>/elevation/elev.sock) — the SAME dispatch logic
  * is verifiable on Linux via UDS even though the actual elevation (UAC)
  * only exists on Windows.
