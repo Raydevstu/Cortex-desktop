@@ -45,7 +45,7 @@ async function fetchPlanText(type: string, args: unknown): Promise<string | null
   try {
     const response = await fetch('/api/approvals', { cache: 'no-store' });
     const payload = (await response.json()) as {
-      pending: Array<{ actionType: string; args: unknown; plan: { steps: Array<{ description: string }> } };
+      pending: Array<{ actionType: string; args: unknown; plan: { steps: Array<{ description: string }> } }>;
     };
     const match = payload.pending.find(
       (p) => p.actionType === type && JSON.stringify(p.args) === JSON.stringify(args),

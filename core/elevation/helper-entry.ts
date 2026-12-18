@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   }, 30 * 60_000).unref?.();
 }
 
-void main().catch((error: unknown) => {
+void main().catch((error) => {
   console.error(`[cortex-elevated-helper] fatal: ${String(error)}`);
   process.exit(1);
 });

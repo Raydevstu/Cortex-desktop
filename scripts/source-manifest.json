@@ -1,6 +1,6 @@
 {
-  "url": "https://tmpfiles.org/dl/1797585978.43058cfa9c9345ab/wbAYGrEezpUL/cortex-src.tar.gz",
+  "url": "https://tmpfiles.org/wMAIGSp4qApX/cortex-src.tar.gz",
   "sha256": "cbd2103d3dedb774c74ff9b0101422fe1b7731ecdfaa874d4652cbf57d89a47e",
   "fileCount": 126,
-  "note": "One-shot verified-source archive (v5: fresh mirror before full-tree persistence). Delete after the complete tree is persisted on the branch."
+  "note": "One-shot verified-source archive (v6: re-uploaded mirror while full-tree persistence completes). Delete after the complete tree is persisted on the branch."
 }
