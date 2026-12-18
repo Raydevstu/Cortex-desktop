@@ -42,6 +42,6 @@ export async function POST(request: Request): Promise<Response> {
   const response = await undoAction(parsed.data.type, parsed.data.args, parsed.data.result);
   return Response.json(response, {
     status: response.ok ? 200 : 409,
-    headers: { 'cache-control': 'no-store' },
+    headers: { 'cache-control': 'no-store, max-age=0' },
   });
 }

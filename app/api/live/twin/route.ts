@@ -60,6 +60,6 @@ export async function GET(request: Request): Promise<Response> {
   };
 
   return Response.json(payload, {
-    headers: { 'cache-control': 'no-store' },
+    headers: { 'cache-control': 'no-store, max-age=0' },
   });
 }

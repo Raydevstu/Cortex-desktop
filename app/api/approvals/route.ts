@@ -28,6 +28,6 @@ export async function GET(): Promise<Response> {
         expiresAtIso: new Date(p.expiresAtMs).toISOString(),
       })),
     },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }

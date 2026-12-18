@@ -1,6 +1,6 @@
 {
-  "url": "https://tmpfiles.org/dl/1797582494.65a8383c71cee72a/wuA0GGx6PEDQ/cortex-src.tar.gz",
-  "sha256": "25cd0708939be776b754acef65faaa0904d4d75472f90999eae7c8cb40f9cf8e",
-  "fileCount": 127,
-  "note": "One-shot verified-source archive for the s0-s7-live bootstrap sync (v4: page-mint download fallback). Delete after the first successful persisted run."
+  "url": "https://tmpfiles.org/dl/1797585978.43058cfa9c9345ab/wbAYGrEezpUL/cortex-src.tar.gz",
+  "sha256": "cbd2103d3dedb774c74ff9b0101422fe1b7731ecdfaa874d4652cbf57d89a47e",
+  "fileCount": 126,
+  "note": "One-shot verified-source archive (v5: fresh mirror before full-tree persistence). Delete after the complete tree is persisted on the branch."
 }

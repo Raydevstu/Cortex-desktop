@@ -35,7 +35,7 @@ function getRunner(): AgentRunner {
 export async function GET(): Promise<Response> {
   return Response.json(
     { tasks: getRunner().listTasks() },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }
 
@@ -57,11 +57,11 @@ export async function POST(request: Request): Promise<Response> {
   try {
     if (parsed.data.taskId) {
       const outcome = await runner.runTask(parsed.data.taskId);
-      return Response.json(outcome, { headers: { 'cache-control': 'no-store' } });
+      return Response.json(outcome, { headers: { 'cache-control': 'no-store, max-age=0' } });
     }
     const task = await runner.createTask(parsed.data.goal!);
     const outcome = await runner.runTask(task.taskId);
-    return Response.json(outcome, { headers: { 'cache-control': 'no-store' } });
+    return Response.json(outcome, { headers: { 'cache-control': 'no-store, max-age=0' } });
   } catch (error) {
     return Response.json({ error: String(error) }, { status: 503 });
   }

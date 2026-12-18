@@ -13,6 +13,6 @@ export function requireApiToken(request: Request): Response | null {
   if (isApiTokenValid(request)) return null;
   return Response.json(
     { error: 'missing or invalid API token' },
-    { status: 401, headers: { 'cache-control': 'no-store' } },
+    { status: 401, headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }

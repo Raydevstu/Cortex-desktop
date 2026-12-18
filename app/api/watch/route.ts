@@ -40,7 +40,7 @@ export async function GET(): Promise<Response> {
       rules: watch.listRules(),
       firings: watch.recentFirings(50),
     },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }
 

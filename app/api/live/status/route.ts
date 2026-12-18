@@ -33,6 +33,6 @@ export async function GET(): Promise<Response> {
           }
         : null,
     },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }

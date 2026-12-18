@@ -85,7 +85,7 @@ export async function GET(request: Request): Promise<Response> {
   return new Response(stream, {
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-transform',
+      'cache-control': 'no-store, max-age=0, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     },

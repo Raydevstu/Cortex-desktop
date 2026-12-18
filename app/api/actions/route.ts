@@ -43,7 +43,7 @@ export async function GET(): Promise<Response> {
           : null,
       },
     },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }
 
@@ -71,5 +71,5 @@ export async function POST(request: Request): Promise<Response> {
     response.status === 'approval_required' ? 202
     : response.status === 'refused' || response.status === 'error' ? 403
     : 200;
-  return Response.json(response, { status: httpStatus, headers: { 'cache-control': 'no-store' } });
+  return Response.json(response, { status: httpStatus, headers: { 'cache-control': 'no-store, max-age=0' } });
 }

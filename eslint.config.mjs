@@ -11,7 +11,15 @@ const compat = new FlatCompat({
 
 const eslintConfig = [
   {
-    ignores: ['.next/**', 'out/**', 'build/**', 'next-env.d.ts'],
+    ignores: [
+      '.next/**',
+      'out/**',
+      'build/**',
+      'next-env.d.ts',
+      'electron/dist/**',
+      // Deployment stage (ZCode Sites build output) — generated artifacts.
+      '.zcode-site/**',
+    ],
   },
   ...compat.extends('next/core-web-vitals', 'next/typescript'),
 ];

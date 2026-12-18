@@ -20,6 +20,6 @@ export async function GET(request: Request): Promise<Response> {
       events: auditTail(max),
       chain: auditChainStatus(),
     },
-    { headers: { 'cache-control': 'no-store' } },
+    { headers: { 'cache-control': 'no-store, max-age=0' } },
   );
 }
