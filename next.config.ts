@@ -2,6 +2,10 @@ import type {NextConfig} from 'next';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // systeminformation probes the OS with dynamic requires; keep it external
+  // so the server bundle loads the real runtime module instead of a partial
+  // webpack copy (required for the live telemetry core).
+  serverExternalPackages: ['systeminformation', 'playwright'],
   eslint: {
     ignoreDuringBuilds: false,
   },
