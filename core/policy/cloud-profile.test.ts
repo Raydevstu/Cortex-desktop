@@ -8,6 +8,7 @@ import {
   CLOUD_MAX_RISK_TIER,
   cloudProfile,
   isCloudProfile,
+  isManagedCloud,
   isTierBlockedInCloud,
 } from './cloud-profile';
 
@@ -98,4 +99,45 @@ test('T2 refusal is recorded in the hash-chained audit log', async () => {
     (event) => event.kind === 'policy_refused' && /cloud profile/.test(event.summary ?? ''),
   );
   assert.ok(refusal, 'expected a policy_refused audit event mentioning the cloud profile');
+});
+
+test('managed cloud hosts (VERCEL) enable the cloud profile automatically', () => {
+  const previousProfile = process.env.CORTEX_PROFILE;
+  const previousCloud = process.env.CORTEX_CLOUD;
+  const previousVercel = process.env.VERCEL;
+  const previousVercelEnv = process.env.VERCEL_ENV;
+  try {
+    delete process.env.CORTEX_PROFILE;
+    delete process.env.CORTEX_CLOUD;
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    assert.equal(isManagedCloud(), false);
+    assert.equal(isCloudProfile(), false);
+
+    process.env.VERCEL = '1';
+    assert.equal(isManagedCloud(), true);
+    assert.equal(isCloudProfile(), true);
+    delete process.env.VERCEL;
+
+    process.env.VERCEL_ENV = 'production';
+    assert.equal(isCloudProfile(), true);
+    process.env.VERCEL_ENV = 'preview';
+    assert.equal(isCloudProfile(), true);
+    delete process.env.VERCEL_ENV;
+
+    // An explicit "desktop" profile cannot opt a managed host out: the
+    // shared-container floor applies no matter what the env requests.
+    process.env.VERCEL = '1';
+    process.env.CORTEX_PROFILE = 'desktop';
+    assert.equal(isCloudProfile(), true);
+  } finally {
+    if (previousProfile !== undefined) process.env.CORTEX_PROFILE = previousProfile;
+    else delete process.env.CORTEX_PROFILE;
+    if (previousCloud !== undefined) process.env.CORTEX_CLOUD = previousCloud;
+    else delete process.env.CORTEX_CLOUD;
+    if (previousVercel !== undefined) process.env.VERCEL = previousVercel;
+    else delete process.env.VERCEL;
+    if (previousVercelEnv !== undefined) process.env.VERCEL_ENV = previousVercelEnv;
+    else delete process.env.VERCEL_ENV;
+  }
 });

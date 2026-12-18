@@ -149,3 +149,41 @@ test('per-IP token bucket returns 429 with Retry-After once the burst is spent',
     configureMutationRateLimit({ capacity: 6, refillPerMinute: 6 });
   }
 });
+
+test('cloud profile without a configured token refuses mutations honestly (503)', () => {
+  const previousToken = process.env.CORTEX_API_TOKEN;
+  const previousVercel = process.env.VERCEL;
+  const previousProfile = process.env.CORTEX_PROFILE;
+  try {
+    delete process.env.CORTEX_API_TOKEN;
+    delete process.env.VERCEL;
+    configureMutationRateLimit({ capacity: 100, refillPerMinute: 100 });
+
+    // Explicit cloud profile (shared hosting, e.g. ZCode Sites): 503.
+    process.env.CORTEX_PROFILE = 'cloud';
+    const viaProfile = guardMutation(makeRequest('http://x/api/actions'));
+    assert.ok(viaProfile);
+    assert.equal(viaProfile.status, 503);
+
+    // Managed host auto-detection (Vercel): 503 without any profile env.
+    delete process.env.CORTEX_PROFILE;
+    process.env.VERCEL = '1';
+    const viaVercel = guardMutation(makeRequest('http://x/api/actions'));
+    assert.ok(viaVercel);
+    assert.equal(viaVercel.status, 503);
+
+    // With a token configured, the normal 401 path applies.
+    process.env.CORTEX_API_TOKEN = 'secret-token';
+    const unauthorized = guardMutation(makeRequest('http://x/api/actions'));
+    assert.ok(unauthorized);
+    assert.equal(unauthorized.status, 401);
+  } finally {
+    if (previousToken !== undefined) process.env.CORTEX_API_TOKEN = previousToken;
+    else delete process.env.CORTEX_API_TOKEN;
+    if (previousVercel !== undefined) process.env.VERCEL = previousVercel;
+    else delete process.env.VERCEL;
+    if (previousProfile !== undefined) process.env.CORTEX_PROFILE = previousProfile;
+    else delete process.env.CORTEX_PROFILE;
+    configureMutationRateLimit({ capacity: 6, refillPerMinute: 6 });
+  }
+});

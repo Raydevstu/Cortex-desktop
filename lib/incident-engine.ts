@@ -476,6 +476,7 @@ export function detectIncidents(
           actor: 'Cortex AI',
           summary: `Detected ${newIncident.incidentCode}: ${newIncident.title}`,
           outcome: newIncident.rootCause,
+          provenance: 'estimated',
         });
       }
     } else {
@@ -504,6 +505,7 @@ export function detectIncidents(
             actor: 'Cortex AI',
             summary: `Auto-resolved ${existing.incidentCode}`,
             outcome: `Condition cleared for ${nextClearStreak} checks`,
+            provenance: 'estimated',
           });
         } else {
           nextIncidents[existingIdx] = {
@@ -561,6 +563,7 @@ export function detectIncidents(
         actor: 'Cortex AI',
         summary: `Auto-resolved ${inc.incidentCode}`,
         outcome: `Condition cleared for ${nextClear} checks`,
+        provenance: 'estimated',
       });
       return {
         ...inc,

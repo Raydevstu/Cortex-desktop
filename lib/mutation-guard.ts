@@ -1,10 +1,18 @@
 import { timingSafeEqual } from 'node:crypto';
+import { isCloudProfile } from '@/core/policy/cloud-profile';
 import { createRateLimiter } from './copilot-guard';
 
 /**
  * Server-side guard for every MUTATING (non-GET) /api route.
  *
- * Two independent defenses, checked in order:
+ * Three defenses, checked in order:
+ *
+ * 0. Cloud-profile floor — when the cloud profile is active (a managed
+ *    host like Vercel, or CORTEX_PROFILE=cloud on shared hosting) with NO
+ *    CORTEX_API_TOKEN configured, mutations are refused with an honest 503:
+ *    a public deployment must not present an open mutation surface, and no
+ *    credential the caller supplies can fix a server-side configuration
+ *    gap.
  *
  * 1. Bearer token (CORTEX_API_TOKEN) — required whenever the variable is
  *    set (desktop loopback launches and the cloud profile both set it).
@@ -14,11 +22,6 @@ import { createRateLimiter } from './copilot-guard';
  * 2. Per-IP token bucket (reuses the copilot-guard limiter) so a single
  *    address cannot hammer the execution bridge even WITH a valid token.
  *    Over the limit -> 429 with Retry-After.
- *
- * The bucket key is the LAST x-forwarded-for segment — the one appended by
- * the trusted proxy edge (Cloudflare-style). The first segment is
- * client-spoofable and, on managed gateways, can rotate per request, which
- * would silently disable rate limiting. x-real-ip is not trusted either.
  *
  * Usage in a route handler:
  *
@@ -117,6 +120,16 @@ export function guardMutation(
   request: Request,
   options?: { rateLimit?: boolean },
 ): Response | null {
+  if (!process.env.CORTEX_API_TOKEN && isCloudProfile()) {
+    // Honest refusal (not 401): the caller cannot fix this with credentials.
+    return Response.json(
+      {
+        error:
+          'mutations are disabled: this deployment has no CORTEX_API_TOKEN configured',
+      },
+      { status: 503, headers: { 'cache-control': 'no-store, max-age=0' } },
+    );
+  }
   if (!isApiTokenValid(request)) {
     const key = clientIpFrom(request);
     return Response.json(
@@ -124,7 +137,7 @@ export function guardMutation(
       {
         status: 401,
         headers: {
-          'cache-control': 'no-store',
+          'cache-control': 'no-store, max-age=0',
           // Diagnostic: which per-IP key the limiter would bucket this
           // client under (also lets operators verify gateway forwarding).
           'x-rate-limit-key': key.slice(0, 64),
@@ -143,7 +156,7 @@ export function guardMutation(
       {
         status: 429,
         headers: {
-          'cache-control': 'no-store',
+          'cache-control': 'no-store, max-age=0',
           'retry-after': String(Math.max(1, result.retryAfterSeconds)),
           'x-rate-limit-key': key.slice(0, 64),
         },

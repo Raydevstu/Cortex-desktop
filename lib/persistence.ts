@@ -206,9 +206,12 @@ const IncidentReportSchema = z
 const ActivityEventSchema = z.object({
   id: z.string(),
   timestamp: z.string(),
-  actor: z.enum(['Cortex AI', 'Rule Engine', 'Operator']),
+  actor: z.enum(['Cortex AI', 'Rule Engine', 'Operator', 'Execution Bridge']),
   summary: z.string(),
   outcome: z.string(),
+  // Old persisted entries predate provenance tagging: 'demo' is the safe
+  // default (they were all produced by the demo engine).
+  provenance: z.enum(['demo', 'estimated', 'real']).default('demo'),
 });
 
 const CorrelatedTimelineEventSchema = z.object({
