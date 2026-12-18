@@ -2,9 +2,12 @@
 
 import { CheckCircle2, History, Sparkles, Zap } from 'lucide-react';
 import type { RootCauseInsightReport, RootCauseRecommendedAction } from '@/lib/cortex-types';
+import { ProvenanceBadge, type ProvenanceKind } from '@/components/ProvenanceBadge';
 
 interface AiRootCausePanelProps {
   report: RootCauseInsightReport;
+  /** Where the analysis inputs come from (per-panel provenance). */
+  provenance?: ProvenanceKind;
   onExecuteAction: (action: RootCauseRecommendedAction) => void;
   onJumpToFrame: (frameIndex: number) => void;
   onInvestigateProcesses: () => void;
@@ -12,6 +15,7 @@ interface AiRootCausePanelProps {
 
 export function AiRootCausePanel({
   report,
+  provenance,
   onExecuteAction,
   onJumpToFrame,
   onInvestigateProcesses,
@@ -32,6 +36,7 @@ export function AiRootCausePanel({
             <h3 className="text-base font-display font-semibold text-white">
               AI Root Cause Insight
             </h3>
+            {provenance ? <ProvenanceBadge kind={provenance} testId="root-cause-provenance" /> : null}
           </div>
 
           <div className="flex items-center gap-2 font-mono tabular-nums text-xs">

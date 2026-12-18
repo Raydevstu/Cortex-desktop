@@ -3,9 +3,12 @@
 import { useState } from 'react';
 import { CheckCircle2, History, Microscope, ShieldAlert } from 'lucide-react';
 import type { IncidentReport } from '@/lib/cortex-types';
+import { ProvenanceBadge, type ProvenanceKind } from '@/components/ProvenanceBadge';
 
 interface IncidentCenterPanelProps {
   incidents: IncidentReport[];
+  /** Provenance of the incident detection inputs. */
+  provenance?: ProvenanceKind;
   onResolveIncident: (incidentId: string) => void;
   onJumpToIncident: (incidentCode: string) => void;
   onViewAllReports: () => void;
@@ -16,6 +19,7 @@ type IncidentFilter = 'all' | 'Monitoring' | 'Resolved';
 
 export function IncidentCenterPanel({
   incidents,
+  provenance,
   onResolveIncident,
   onJumpToIncident,
   onViewAllReports,
@@ -39,6 +43,7 @@ export function IncidentCenterPanel({
           <h3 className="text-base font-display font-semibold text-white">
             Incident Center
           </h3>
+          {provenance ? <ProvenanceBadge kind={provenance} testId="incident-center-provenance" /> : null}
           <span className="font-mono tabular-nums text-xs text-slate-400">
             · {openCount} active
           </span>

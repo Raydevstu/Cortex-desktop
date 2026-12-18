@@ -1,6 +1,7 @@
 'use client';
 
 import { HardDrive, MemoryStick, TrendingUp } from 'lucide-react';
+import { ProvenanceBadge, type ProvenanceKind } from '@/components/ProvenanceBadge';
 
 interface ForecastPanelProps {
   ramPct: number;
@@ -8,6 +9,8 @@ interface ForecastPanelProps {
   ramTotalGb: number;
   ramMinutesTo95: number | null;
   ramForecastText: string;
+  /** Provenance of the forecast model output (demo engine by construction). */
+  provenance?: ProvenanceKind;
   diskPct: number;
   diskUsedGb: number;
   diskTotalGb: number;
@@ -23,6 +26,7 @@ export function ForecastPanel({
   ramTotalGb,
   ramMinutesTo95,
   ramForecastText,
+  provenance,
   diskPct,
   diskUsedGb,
   diskTotalGb,
@@ -47,7 +51,10 @@ export function ForecastPanel({
               Forecast Panel
             </h3>
           </div>
-          <span className="font-mono text-xs text-slate-400">Digital Twin Model</span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-slate-400">Digital Twin Model</span>
+            {provenance ? <ProvenanceBadge kind={provenance} testId="forecast-provenance" /> : null}
+          </div>
         </div>
 
         <div className="divide-y divide-white/[0.07]">

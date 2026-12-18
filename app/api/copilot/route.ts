@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
 import { createInitialCortexState } from '@/lib/cortex-engine';
+import { guardMutation } from '@/lib/mutation-guard';
 import {
   createRateLimiter,
   sanitizeSuggestions,
@@ -105,6 +106,19 @@ function errorResponse(
 
 export async function POST(req: NextRequest) {
   const requestId = randomUUID();
+
+  // Mutating route: bearer token first (401 on missing/invalid). The route
+  // then applies its own per-IP token bucket below, so the shared mutation
+  // limiter is skipped here to avoid double-counting one request.
+  const blocked = guardMutation(req, { rateLimit: false });
+  if (blocked) {
+    return errorResponse(
+      401,
+      'UNAUTHORIZED',
+      'Missing or invalid API token. Provide Authorization: Bearer <CORTEX_API_TOKEN>.',
+    );
+  }
+
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return errorResponse(
