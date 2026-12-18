@@ -87,6 +87,33 @@ function walkFiles(dir: string): string[] {
   return found;
 }
 
+/**
+ * Downloads an archive and returns the bytes — or null when unreachable.
+ * Handles the tmpfiles.org quirk where a consumed /dl/ link 302s to an HTML
+ * page: the page is a link MINTER (each view yields a fresh /dl/ URL), so on
+ * HTML we extract the fresh link and download THAT.
+ */
+async function fetchArchive(url: string): Promise<Buffer | null> {
+  const response = await fetch(url, { redirect: 'follow' });
+  if (!response.ok) return null;
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const head = bytes.subarray(0, 256).toString('utf8').trimStart().toLowerCase();
+  if (head.startsWith('<!doctype') || head.startsWith('<html')) {
+    const fresh = bytes
+      .toString('utf8')
+      .match(/https:\/\/tmpfiles\.org\/dl\/[^"'\s<]+/)?.[0];
+    if (fresh) {
+      try {
+        const retry = await fetch(fresh, { redirect: 'follow' });
+        if (retry.ok) return Buffer.from(await retry.arrayBuffer());
+      } catch {
+        // Fall through to the null (unreachable) result.
+      }
+    }
+  }
+  return bytes;
+}
+
 async function main(): Promise<void> {
   // 1. No manifest → this tree carries its own source; nothing to sync.
   if (!existsSync(MANIFEST_PATH)) {
@@ -113,17 +140,14 @@ async function main(): Promise<void> {
 
   // 3. Download + verify BEFORE writing anything.
   log(`downloading ${manifest.url}`);
-  const response = await fetch(manifest.url, { redirect: 'follow' });
-  if (!response.ok) {
+  const archive = await fetchArchive(manifest.url);
+  if (archive === null) {
     if (treeLooksComplete()) {
-      log(
-        `archive unreachable (HTTP ${response.status}) but the tree is already complete — skipping`,
-      );
+      log('archive unreachable but the tree is already complete — skipping');
       return;
     }
-    fail(`download failed: HTTP ${response.status}`);
+    fail('download failed (unreachable)');
   }
-  const archive = Buffer.from(await response.arrayBuffer());
   const digest = createHash('sha256').update(archive).digest('hex');
   if (digest !== manifest.sha256) {
     fail(`sha256 mismatch: got ${digest}, expected ${manifest.sha256} — aborting before extraction`);
