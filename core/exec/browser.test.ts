@@ -17,7 +17,7 @@ import { executeAction, resetExecutorForTests } from './executor';
  * Environments without a Chromium build (CI runners that did not install
  * one) SKIP this suite honestly — test.skip stays visible in the run output
  * and is never reported as a pass. Install Chromium ('bunx playwright
- * install chromium') to execute it.
+ * install chromium') to execute the bridge for real.
  */
 
 /** Sync detection of a usable Chromium build (the manager launches lazily). */
