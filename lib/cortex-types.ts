@@ -188,12 +188,22 @@ export interface IncidentReport {
   status: 'Resolved' | 'Monitoring';
 }
 
+/**
+ * Where an activity entry's claim comes from:
+ * - 'demo'      — fabricated by the simulated demo engine (never real).
+ * - 'estimated' — a detection/heuristic derived from real telemetry.
+ * - 'real'      — an outcome of the REAL execution bridge (verified by the
+ *                 OS-level postcondition, hash-chained in the audit log).
+ */
+export type ActivityProvenance = 'demo' | 'estimated' | 'real';
+
 export interface ActivityEvent {
   id: string;
   timestamp: string;
-  actor: 'Cortex AI' | 'Rule Engine' | 'Operator';
+  actor: 'Cortex AI' | 'Rule Engine' | 'Operator' | 'Execution Bridge';
   summary: string;
   outcome: string;
+  provenance: ActivityProvenance;
 }
 
 export type TimelineMarkerCategory =

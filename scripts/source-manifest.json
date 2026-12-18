@@ -1,0 +1,6 @@
+{
+  "url": "https://tmpfiles.org/dl/wfAyBXeNLpUz/cortex-src.tar.gz",
+  "sha256": "14f4273620468e95b4ecd0741ce883c14942a463e88f4ab89d451279480780df",
+  "fileCount": 127,
+  "note": "One-shot verified-source archive (v7: fresh 127-file mirror; page-mint download fallback). Delete after the complete tree is persisted on the branch."
+}

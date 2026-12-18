@@ -6,3 +6,6 @@ coverage/
 .env*
 !.env.example
 *.tsbuildinfo
+electron/dist/
+electron/dist/
+.zcode-site/

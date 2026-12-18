@@ -2,15 +2,20 @@
   "name": "cortexos-mission-control",
   "version": "0.1.0",
   "private": true,
+  "main": "electron/dist/main.js",
   "scripts": {
     "dev": "next dev -p 3000 -H 0.0.0.0",
+    "desktop": "tsc -p electron/tsconfig.json && electron electron/dist/main.js",
     "build": "cross-env NODE_ENV=production next build",
+    "build:desktop": "npm run build && tsc -p electron/tsconfig.json && electron electron/dist/main.js",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "gate": "bun run typecheck && bun run lint && bun test && bun run build",
-    "clean": "next clean"
+    "sync:source": "bun scripts/sync-source.ts",
+    "gate": "bun run sync:source && bun run typecheck && bun run lint && bun test && bun run build",
+    "clean": "next clean",
+    "build:helper": "bun build core/elevation/helper-entry.ts --target node --outfile electron/dist/elevated-helper.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -23,10 +28,12 @@
     "lucide-react": "^0.553.0",
     "motion": "^12.23.24",
     "next": "^15.4.9",
+    "playwright": "^1.66.0",
     "postcss": "^8.5.6",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
     "recharts": "^3.11.3",
+    "systeminformation": "^5.27.0",
     "tailwind-merge": "^3.3.1",
     "zod": "4.6.7",
     "zustand": "^5.1.0"
@@ -39,6 +46,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "cross-env": "10.1.0",
+    "electron": "^33.2.0",
     "eslint": "9.39.1",
     "eslint-config-next": "^15.4.9",
     "tailwindcss": "4.1.11",

@@ -36,6 +36,7 @@ import {
 } from '@/lib/cortex-engine';
 import { useCortexStore } from '@/stores/cortexStore';
 import { MiniSparkline } from '@/components/TelemetryChart';
+import { ProvenanceBadge } from '@/components/ProvenanceBadge';
 import { DvrTimelinePlayer } from '@/components/DvrTimelinePlayer';
 import { WhatChangedPanel } from '@/components/observability/WhatChangedPanel';
 import { DigitalTwinStatusWidget } from '@/components/observability/DigitalTwinStatusWidget';
@@ -75,6 +76,25 @@ export function CommandCenterView({
 }: CommandCenterViewProps) {
   const setDvrFrame = useCortexStore((s) => s.setDvrFrame);
   const archiveStats = useCortexStore((s) => s.archiveStats);
+  const telemetryKind = useCortexStore((s) => s.telemetryKind);
+  const liveSinceMs = useCortexStore((s) => s.liveSinceMs);
+  const liveMode = telemetryKind === 'live';
+
+  // Provenance (live mode): incidents are only shown when they were
+  // DETECTED during this live session — the fabricated seed incidents from
+  // the demo engine stay hidden.
+  const liveIncidents = liveMode
+    ? state.incidents.filter(
+        (inc) => liveSinceMs !== null && Date.parse(inc.detectedIso) >= liveSinceMs - 2_000,
+      )
+    : state.incidents;
+
+  // Provenance (live mode): demo-engine activity entries (including any
+  // "action executed" fiction) are hidden; only real bridge outcomes,
+  // real rejections and live detections remain.
+  const visibleActivity = liveMode
+    ? state.activityLog.filter((entry) => entry.provenance !== 'demo')
+    : state.activityLog;
 
   const health = computeHealthBreakdown(state);
   const ramPct = computeRamPct(state.metrics);
@@ -206,6 +226,10 @@ export function CommandCenterView({
               >
                 {insight.isDegraded ? 'AI Detected' : 'AI Nominal'}
               </span>
+              <ProvenanceBadge
+                kind={liveMode ? 'estimated' : 'demo'}
+                testId="insight-bar-provenance"
+              />
               <span className="text-slate-600" aria-hidden="true">·</span>
               {insight.isDegraded ? (
                 <span className="text-white font-medium">
@@ -437,7 +461,17 @@ export function CommandCenterView({
       </section>
 
       {/* 5 Live Metric Panels */}
-      <section aria-label="Core Hardware Telemetry" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+      <section aria-label="Core Hardware Telemetry" className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-sm font-display font-semibold text-white">
+            Core Hardware Telemetry
+          </h3>
+          <ProvenanceBadge
+            kind={liveMode ? 'measured' : 'demo'}
+            testId="telemetry-provenance"
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         {metricCards.map((card) => {
           const Icon = card.icon;
           return (
@@ -470,6 +504,7 @@ export function CommandCenterView({
             </button>
           );
         })}
+        </div>
       </section>
 
       {/* Root Cause Analysis + Forecast Panel */}
@@ -478,6 +513,7 @@ export function CommandCenterView({
           <div className="w-full flex flex-col [&>section]:flex-1">
             <AiRootCausePanel
               report={rootCauseReport}
+              provenance={liveMode ? 'estimated' : 'demo'}
               onExecuteAction={handleExecuteRecommendedAction}
               onJumpToFrame={handleJumpToFrame}
               onInvestigateProcesses={() => onNavigate('processes')}
@@ -493,6 +529,7 @@ export function CommandCenterView({
               ramTotalGb={state.metrics.ramTotalGb}
               ramMinutesTo95={ramForecast.minutesTo95Pct}
               ramForecastText={ramForecast.forecastText}
+              provenance="demo"
               diskPct={diskPct}
               diskUsedGb={state.metrics.diskUsedGb}
               diskTotalGb={state.metrics.diskTotalGb}
@@ -509,7 +546,8 @@ export function CommandCenterView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7">
           <IncidentCenterPanel
-            incidents={state.incidents}
+            incidents={liveIncidents}
+            provenance={liveMode ? 'estimated' : 'demo'}
             onResolveIncident={onResolveIncident}
             onJumpToIncident={handleJumpToIncident}
             onViewAllReports={() => onNavigate('alerts-reports')}
@@ -524,6 +562,7 @@ export function CommandCenterView({
 
         <section
           aria-label="Live System Activity Timeline"
+          data-testid="activity-log-panel"
           className="lg:col-span-5 rounded-2xl bg-[#121A2F]/75 border border-white/[0.08] p-5 sm:p-6"
         >
           <div className="flex items-center justify-between gap-4 mb-4">
@@ -532,6 +571,10 @@ export function CommandCenterView({
               <h3 className="text-base font-display font-semibold text-white">
                 Autonomous Activity Log
               </h3>
+              <ProvenanceBadge
+                kind={liveMode ? 'real' : 'demo'}
+                testId="activity-log-provenance"
+              />
             </div>
             <button
               type="button"
@@ -542,22 +585,49 @@ export function CommandCenterView({
             </button>
           </div>
 
+          {liveMode ? (
+            <p
+              data-testid="activity-live-note"
+              className="text-xs text-slate-400 leading-relaxed mb-3"
+            >
+              Live mode shows only verified events: real execution-bridge
+              outcomes, honest refusals, and detections from live telemetry.
+              Simulated-engine entries are hidden in this mode.
+            </p>
+          ) : null}
+
           <div className="divide-y divide-white/[0.07]">
-            {state.activityLog.slice(0, 6).map((entry) => (
+            {visibleActivity.length === 0 ? (
+              <div
+                data-testid="activity-empty-state"
+                className="py-8 text-center text-sm text-slate-400"
+              >
+                {liveMode
+                  ? 'No real actions executed yet — live mode is read-only; executed bridge actions appear here after OS verification.'
+                  : 'No activity recorded yet.'}
+              </div>
+            ) : (
+              visibleActivity.slice(0, 6).map((entry) => (
               <div key={entry.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <div className="flex items-center gap-2 text-xs text-slate-400 flex-wrap">
                     <span className="font-mono tabular-nums">{entry.timestamp}</span>
                     <span aria-hidden="true">·</span>
                     <span className="text-slate-300 font-medium">{entry.actor}</span>
+                    <ProvenanceBadge kind={entry.provenance} compact testId={`activity-provenance-${entry.id}`} />
                   </div>
                   <p className="text-sm text-white mt-0.5">{entry.summary}</p>
                 </div>
-                <span className="text-xs font-mono tabular-nums text-[#00E676] whitespace-nowrap shrink-0">
+                <span
+                  className={`text-xs font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                    entry.provenance === 'real' ? 'text-[#00E676]' : 'text-slate-400'
+                  }`}
+                >
                   {entry.outcome}
                 </span>
               </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
       </div>
