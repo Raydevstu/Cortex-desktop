@@ -40,6 +40,7 @@ import {
 } from '@/lib/action-allowlist';
 import { useCortexStore } from '@/stores/cortexStore';
 import { useInvestigationStore } from '@/stores/InvestigationStore';
+import { useLiveTelemetry } from '@/hooks/useLiveTelemetry';
 import { FloatingHudOverlay } from '@/components/FloatingHudOverlay';
 import { SimulationBadge } from '@/components/SimulationBadge';
 import { CommandCenterView } from '@/components/views/CommandCenterView';
@@ -100,6 +101,11 @@ export function CortexMissionControl() {
   const runInvestigation = useInvestigationStore((s) => s.runInvestigation);
   const refreshInvestigationFromCortex = useInvestigationStore((s) => s.refreshFromCortex);
   const markActionExecuted = useInvestigationStore((s) => s.markActionExecuted);
+
+  // Sprint 0: connect to the Cortex core's live telemetry SSE stream.
+  // Real OS telemetry drives the store ticks; on failure the hook falls
+  // back to the simulated source and the badge reflects it.
+  useLiveTelemetry();
 
   const [activeSection, setActiveSection] = useState<NavSection>('command-center');
   const [hudOpen, setHudOpen] = useState(false);
