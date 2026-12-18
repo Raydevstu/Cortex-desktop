@@ -15,6 +15,11 @@ import { createRateLimiter } from './copilot-guard';
  *    address cannot hammer the execution bridge even WITH a valid token.
  *    Over the limit -> 429 with Retry-After.
  *
+ * The bucket key is the LAST x-forwarded-for segment — the one appended by
+ * the trusted proxy edge (Cloudflare-style). The first segment is
+ * client-spoofable and, on managed gateways, can rotate per request, which
+ * would silently disable rate limiting. x-real-ip is not trusted either.
+ *
  * Usage in a route handler:
  *
  *   const blocked = guardMutation(request);
@@ -91,10 +96,17 @@ export function isApiTokenValid(request: Request): boolean {
 export function clientIpFrom(request: Request): string {
   const forwarded = request.headers.get('x-forwarded-for');
   if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+    const parts = forwarded.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) {
+      // The LAST segment is the one appended by the trusted proxy edge
+      // (Cloudflare-style): earlier segments can be spoofed by the client.
+      return parts[parts.length - 1];
+    }
   }
-  return request.headers.get('x-real-ip')?.trim() || 'anonymous';
+  // x-real-ip is deliberately NOT trusted: on managed gateways it can hold
+  // per-request internal values, which would make every request its own
+  // rate-limit bucket and silently disable the limiter.
+  return 'anonymous';
 }
 
 /**
@@ -106,15 +118,25 @@ export function guardMutation(
   options?: { rateLimit?: boolean },
 ): Response | null {
   if (!isApiTokenValid(request)) {
+    const key = clientIpFrom(request);
     return Response.json(
       { error: 'missing or invalid API token' },
-      { status: 401, headers: { 'cache-control': 'no-store' } },
+      {
+        status: 401,
+        headers: {
+          'cache-control': 'no-store',
+          // Diagnostic: which per-IP key the limiter would bucket this
+          // client under (also lets operators verify gateway forwarding).
+          'x-rate-limit-key': key.slice(0, 64),
+        },
+      },
     );
   }
 
   if (options?.rateLimit === false) return null;
 
-  const result = sharedLimiter().consume(clientIpFrom(request));
+  const key = clientIpFrom(request);
+  const result = sharedLimiter().consume(key);
   if (!result.allowed) {
     return Response.json(
       { error: 'rate limit exceeded for this client' },
@@ -123,6 +145,7 @@ export function guardMutation(
         headers: {
           'cache-control': 'no-store',
           'retry-after': String(Math.max(1, result.retryAfterSeconds)),
+          'x-rate-limit-key': key.slice(0, 64),
         },
       },
     );

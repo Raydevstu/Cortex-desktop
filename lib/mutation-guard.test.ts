@@ -83,20 +83,38 @@ test('bearerTokenFrom accepts the Authorization header and the loopback query pa
   );
 });
 
-test('clientIpFrom prefers the first x-forwarded-for entry, then x-real-ip', () => {
+test('clientIpFrom uses the LAST x-forwarded-for segment (trusted proxy edge), never x-real-ip', () => {
   assert.equal(
     clientIpFrom(
       makeRequest('http://x/api/actions', {
         headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' },
       }),
     ),
-    '203.0.113.9',
+    '10.0.0.1',
   );
   assert.equal(
     clientIpFrom(
-      makeRequest('http://x/api/actions', { headers: { 'x-real-ip': '198.51.100.7' } }),
+      makeRequest('http://x/api/actions', { headers: { 'x-forwarded-for': '198.51.100.7' } }),
     ),
     '198.51.100.7',
+  );
+  // Spoofed client-supplied XFF with no trusted append collapses to the
+  // single (untrusted) segment — still a stable per-client key.
+  assert.equal(
+    clientIpFrom(
+      makeRequest('http://x/api/actions', {
+        headers: { 'x-forwarded-for': 'spoofed-a, spoofed-b' },
+      }),
+    ),
+    'spoofed-b',
+  );
+  // x-real-ip alone is NOT a bucket key: managed gateways may put
+  // per-request internal values there, silently disabling rate limiting.
+  assert.equal(
+    clientIpFrom(
+      makeRequest('http://x/api/actions', { headers: { 'x-real-ip': '10.1.2.3' } }),
+    ),
+    'anonymous',
   );
   assert.equal(clientIpFrom(makeRequest('http://x/api/actions')), 'anonymous');
 });
