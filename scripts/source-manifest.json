@@ -1,6 +1,6 @@
 {
-  "url": "https://tmpfiles.org/dl/1797581425.e91d24af139ab550/wOANGWxMdNmG/cortex-src.tar.gz",
-  "sha256": "fab0d5ebc2e28c4d75cdc05974f88dfc2f0f2d5e55bfbfaed9cb966131b48eeb",
+  "url": "https://tmpfiles.org/dl/1797581899.b4a1071ac96a924b/wHAIGRxW9tsg/cortex-src.tar.gz",
+  "sha256": "7280320c2c0d0e26505b76d0bcfdafd7c343bfa9d94e9ea2f2975d1d4fb1b709",
   "fileCount": 127,
-  "note": "One-shot verified-source archive for the s0-s7-live bootstrap sync; delete this file after the first successful run."
+  "note": "One-shot verified-source archive for the s0-s7-live bootstrap sync; delete this file after the first successful run. v3: startup collector fixture-mode isolation (CI runners have systemd/cron sources)."
 }
